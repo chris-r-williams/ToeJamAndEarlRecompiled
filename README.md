@@ -4,6 +4,8 @@ A true native source port of *ToeJam & Earl* (Sega Genesis, 1991).
 
 ![Title screen](assets/title.png)
 
+![Splitscreen](assets/splitscreen.png)
+
 ![Credits](assets/credits.png)
 
 ## Features
