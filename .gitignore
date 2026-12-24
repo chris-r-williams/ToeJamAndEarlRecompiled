@@ -1,0 +1,61 @@
+# Build outputs and generated in-tree artifacts
+.sdk/
+build/
+build-*/
+*.o
+*.obj
+*.d
+*.a
+*.so
+*.so.*
+*.dll
+*.dylib
+*.exe
+*.out
+*.log
+compile_commands.json
+__pycache__/
+*.py[cod]
+
+# Runtime-extracted game assets and caches (kept in the SDL user-data directory)
+*.pak
+*.manifest.txt
+assets/assets_*.pak
+assets/assets_*.manifest.txt
+# Decomp helper ROM imports (src/decompile/decomp/tools/rom.py)
+orig/
+
+# Retail ROM dumps (REV 00 / REV 02)
+roms/
+rom/
+*.bin
+*.gen
+*.smd
+*.32x
+*.rom
+*.BIN
+*.OBJ
+*.ABS
+*.SRC
+*.LST
+*.mem
+# Root-level .md dumps are Genesis ROMs; repository Markdown lives in docs/.
+/*.md
+!/README.md
+
+# Save states, SRAM saves, screenshots, and local config
+saves/
+save/
+screenshots/
+*.state
+*.sav
+*.srm
+*.ss
+config.ini
+
+# Distribution/build archives
+*.zip
+*.7z
+*.tar.gz
+*.AppImage
+*.flatpak

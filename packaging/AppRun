@@ -1,0 +1,4 @@
+#!/bin/sh
+# Helper for both packaged layouts (AppImage usr/bin and Flatpak /app/bin).
+HERE="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
+exec "$HERE/usr/bin/tje_recompiled" "$@"

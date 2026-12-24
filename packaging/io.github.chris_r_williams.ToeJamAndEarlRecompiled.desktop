@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ToeJam & Earl Recompiled
+Comment=Native source port of ToeJam & Earl
+Exec=tje_recompiled
+Icon=io.github.chris_r_williams.ToeJamAndEarlRecompiled
+Terminal=false
+Categories=Game;
+Keywords=ToeJam;Earl;Sega;Genesis;Mega Drive;Retro;
+StartupNotify=true

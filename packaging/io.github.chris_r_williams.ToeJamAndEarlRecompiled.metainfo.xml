@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.chris_r_williams.ToeJamAndEarlRecompiled</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>ToeJam &amp; Earl Recompiled</name>
+  <summary>Native source port of ToeJam &amp; Earl</summary>
+  <developer>
+    <name>Chris Ryan Williams</name>
+  </developer>
+  <description>
+    <p>
+      A native source port of ToeJam &amp; Earl with widescreen support,
+      remappable keyboard and gamepad controls, save states, pixel-art
+      scalers and rollback netplay.
+    </p>
+    <p>
+      No ROM or game assets are included. A user-supplied REV 00 or REV 02
+      Genesis ROM is required.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.chris_r_williams.ToeJamAndEarlRecompiled.desktop</launchable>
+  <categories>
+    <category>Game</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

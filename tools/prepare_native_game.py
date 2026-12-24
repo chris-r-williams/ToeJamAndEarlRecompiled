@@ -1,0 +1,1119 @@
+#!/usr/bin/env python3
+"""Prepare the decompiled game C sources for the native host build.
+
+- Replaces absolute-address VDP/Z80/controller register accesses with calls into
+  the native hardware layer (assignment forms and the few read forms).
+- Rewrites original 68000 interrupt busy-waits into cooperative frame waits.
+- Routes raw tile byte uploads to byte-order-aware helpers.
+- Applies the few compiler-only / uninitialised-local fixes needed on the host.
+
+The checked-in decompiled sources under src/native/game stay untouched; output
+goes to the build directory.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+from pathlib import Path
+
+ASSIGN_FUNCS = {
+    "VDP_CONTROL_WORD": ("tje_hw_vdp_ctrl_word", ""),
+    "VDP_COMMAND": ("tje_hw_vdp_cmd", ""),
+    "VDP_DATA": ("tje_hw_vdp_data", ""),
+    "Z80_RESET": ("tje_hw_z80_reset", ""),
+    "Z80_BUS_REQUEST": ("tje_hw_z80_bus", ""),
+    "CONTROL_1_DIRECTION": ("tje_hw_ctrl_dir", "1, "),
+    "CONTROL_2_DIRECTION": ("tje_hw_ctrl_dir", "2, "),
+    "CONTROL_1_DATA": ("tje_hw_ctrl_data_write", "1, "),
+    "CONTROL_2_DATA": ("tje_hw_ctrl_data_write", "2, "),
+}
+READ_FUNCS = {
+    "VDP_DATA": "tje_hw_vdp_data_read()",
+    "Z80_RAM": "tje_hw_z80_ram()",
+    "CONTROL_1_DATA": "tje_hw_ctrl_data_read(1)",
+    "CONTROL_2_DATA": "tje_hw_ctrl_data_read(2)",
+}
+HW_TOKENS = set(ASSIGN_FUNCS) | set(READ_FUNCS)
+
+
+def make_masks(src: str):
+    """Return (code, comments/strings replaced by spaces) preserving indices."""
+    out = list(src)
+    i = 0
+    n = len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            j = src.find("\n", i)
+            if j < 0:
+                j = n
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        elif c == "/" and i + 1 < n and src[i + 1] == "*":
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif c in ('"', "'"):
+            q = c
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == q:
+                    j += 1
+                    break
+                j += 1
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        else:
+            i += 1
+    return "".join(out)
+
+
+def transform_hw(src: str) -> str:
+    # Repeatedly find assignments to hardware registers in code-only view and
+    # replace the statement with a function call.
+    while True:
+        code = make_masks(src)
+        m = None
+        for tok in HW_TOKENS:
+            pat = re.compile(r"\b" + tok + r"\b\s*=(?!=)")
+            mm = pat.search(code)
+            if mm and (m is None or mm.start() < m.start()):
+                m = mm
+        if not m:
+            break
+        tok = m.group(0).split("=")[0].strip()
+        if tok not in ASSIGN_FUNCS:
+            raise RuntimeError(f"read-only hardware token assigned: {tok}")
+        i = m.start()
+        j = m.end()
+        depth = 0
+        while j < len(code):
+            ch = code[j]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            elif ch == ";" and depth == 0:
+                break
+            j += 1
+        if j >= len(code):
+            raise RuntimeError(f"unterminated hardware assignment near {src[i:i+80]!r}")
+        expr = src[m.end():j].strip()
+        fn, prefix = ASSIGN_FUNCS[tok]
+        src = src[:i] + f"{fn}({prefix}{expr});" + src[j + 1:]
+    # Remaining tokens must be the known read forms.
+    code = make_masks(src)
+    for tok in sorted(HW_TOKENS, key=len, reverse=True):
+        pat = re.compile(r"\b" + tok + r"\b")
+        while True:
+            code = make_masks(src)
+            m = pat.search(code)
+            if not m:
+                break
+            if tok not in READ_FUNCS:
+                raise RuntimeError(f"unexpected remaining hardware token {tok}: {src[max(0,m.start()-80):m.start()+80]!r}")
+            src = src[:m.start()] + READ_FUNCS[tok] + src[m.end():]
+    # Sanity: no raw hardware tokens left in code.
+    code = make_masks(src)
+    for tok in ("VDP_CONTROL_WORD", "VDP_COMMAND", "VDP_DATA", "Z80_RESET",
+                "Z80_BUS_REQUEST", "Z80_RAM", "CONTROL_1_DIRECTION",
+                "CONTROL_2_DIRECTION", "CONTROL_1_DATA", "CONTROL_2_DATA"):
+        if re.search(r"\b" + tok + r"\b", code):
+            raise RuntimeError(f"leftover hardware token {tok}")
+    return src
+
+
+WAIT_PATTERNS = [
+    (r"while\s*\(\s*gSpriteGraphicsUploadPending\s*\)\s*;",
+     "while (gSpriteGraphicsUploadPending) tje_native_wait_frame();"),
+    (r"while\s*\(\s*gCameraRowUploadPending\s*\[\s*camera\s*\]\s*\)\s*;",
+     "while (gCameraRowUploadPending[camera]) tje_native_wait_frame();"),
+    (r"while\s*\(\s*gCameraColumnUploadPending\s*\[\s*camera\s*\]\s*\)\s*;",
+     "while (gCameraColumnUploadPending[camera]) tje_native_wait_frame();"),
+    (r"while\s*\(\s*gCameraRowUploadPending\s*\[\s*camera\s*\]\s*\|\|\s*gCameraColumnUploadPending\s*\[\s*camera\s*\]\s*\)\s*;",
+     "while (gCameraRowUploadPending[camera] || gCameraColumnUploadPending[camera]) tje_native_wait_frame();"),
+    (r"while\s*\(\s*gInventoryRedrawPhase\s*\)\s*;",
+     "while (gInventoryRedrawPhase) tje_native_wait_frame();"),
+    (r"while\s*\(\s*gElevatorRideScrollVelocity\s*<\s*2048\s*\)\s*;",
+     "while (gElevatorRideScrollVelocity < 2048) tje_native_wait_frame();"),
+    (r"while\s*\(\s*gElevatorRideScrollVelocity\s*>\s*0\s*\)\s*;",
+     "while (gElevatorRideScrollVelocity > 0) tje_native_wait_frame();"),
+    (r"while\s*\(\s*gCurrentMusicSelection\s*!=\s*gRequestedMusicSelection\s*\)\s*;",
+     "while (gCurrentMusicSelection != gRequestedMusicSelection) tje_native_wait_frame();"),
+    (r"while\s*\(\s*gTerrainPriorityUpdatePending\s*\)\s*;",
+     "while (gTerrainPriorityUpdatePending) tje_native_wait_frame();"),
+    (r"while\s*\(\s*frame\s*==\s*gFrameCounter\s*\)\s*;",
+     "while (frame == gFrameCounter) tje_native_wait_frame();"),
+    (r"while\s*\(\s*time\s*==\s*gFrameCounter\s*\)\s*;",
+     "tje_native_wait_frame();"),
+    (r"while\s*\(\s*ReadMappedPlayerInput\s*\(\s*player_number\s*\)\s*&\s*INPUT_START\s*\)\s*;",
+     "while (ReadMappedPlayerInput(player_number) & INPUT_START) tje_native_wait_frame();"),
+    (r"while\s*\(\s*ReadMappedPlayerInput\s*\(\s*player_number\s*\)\s*&\s*\(\s*INPUT_START\s*\|\s*INPUT_BUTTON_A\s*\)\s*\)\s*;",
+     "while (ReadMappedPlayerInput(player_number) & (INPUT_START | INPUT_BUTTON_A)) tje_native_wait_frame();"),
+    (r"while\s*\(\s*\(\s*ReadMappedPlayerInput\s*\(\s*PLAYER_TOEJAM\s*\)\s*\|\s*ReadMappedPlayerInput\s*\(\s*PLAYER_EARL\s*\)\s*\)\s*&\s*INPUT_START\s*\)\s*;",
+     "while ((ReadMappedPlayerInput(PLAYER_TOEJAM) | ReadMappedPlayerInput(PLAYER_EARL)) & INPUT_START) tje_native_wait_frame();"),
+]
+
+
+def patch_common(rel: str, src: str) -> str:
+    for pat, rep in WAIT_PATTERNS:
+        src = re.sub(pat, rep, src)
+
+    if rel == "src/core/startup_and_main_loop.c":
+        src = src.replace("    short frame;\n    unsigned short time;\n",
+                          "    short frame = 0;\n    unsigned short time;\n", 1)
+        old = "        while (time == gFrameCounter)\n            GetRandomNumber();"
+        new = ("        while (time == gFrameCounter) {\n"
+               "            GetRandomNumber();\n"
+               "            tje_native_wait_frame();\n"
+               "        }")
+        if old not in src:
+            raise RuntimeError("main loop wait pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/ui/inventory.c":
+        old = "    while (gInventoryRedrawPhase) {\n        if (!gPlayerInventoryOpen[player_number] && gInventoryRedrawPhase <= INVENTORY_REDRAW_STATS)"
+        new = "    while (gInventoryRedrawPhase) {\n        tje_native_wait_frame();\n        if (!gPlayerInventoryOpen[player_number] && gInventoryRedrawPhase <= INVENTORY_REDRAW_STATS)"
+        if old not in src:
+            raise RuntimeError("inventory redraw loop pattern not found")
+        src = src.replace(old, new, 1)
+        # Raw byte buffer upload for animated font banks.
+        old = "        DmaCopyWordsToVram(gTextFontBuffers[gTextFontBank], 0xb680, 944);"
+        new = "        TjeDmaRawToVram(gTextFontBuffers[gTextFontBank], 0xb680, 944);"
+        if old not in src:
+            raise RuntimeError("inventory font DMA pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/sprites/load_sprites.c":
+        old = "        DmaCopyWordsToVram(tile_source, gSpriteTileUploadRuns[queue_index] << 5, word_count);"
+        new = "        TjeDmaSpriteTilesToVram(tile_source, gSpriteTileUploadRuns[queue_index] << 5, word_count);"
+        if old not in src:
+            raise RuntimeError("sprite upload DMA pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/ui/hud.c":
+        old = ("        DmaCopyWordsToVram(\n"
+               "            &gSpriteTileUploadBuffer[(int)gSpriteTileBufferOffset],\n"
+               "            tile_number << 5, HUD_HEALTH_BAR_TILES * (VDP_TILE_BYTES / 2));")
+        new = ("        TjeDmaRawToVram(\n"
+               "            &gSpriteTileUploadBuffer[(int)gSpriteTileBufferOffset],\n"
+               "            tile_number << 5, HUD_HEALTH_BAR_TILES * (VDP_TILE_BYTES / 2));")
+        if old not in src:
+            raise RuntimeError("hud raw tile DMA pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/map/map_drawing_and_controller.c":
+        old = ("    while (!((buttons = ReadMappedPlayerInput(player)) & INPUT_ACTION_MASK))\n"
+               "        DrawMapCharacters(sprites);")
+        new = ("    while (!((buttons = ReadMappedPlayerInput(player)) & INPUT_ACTION_MASK)) {\n"
+               "        DrawMapCharacters(sprites);\n"
+               "        tje_native_wait_frame();\n"
+               "    }")
+        if old not in src:
+            raise RuntimeError("map input loop pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("                tje_hw_vdp_cmd(VDP_WRITE_VRAM_BASE + (((tile << 5) & 0x3fff) << 16) + (((tile << 5) & 0xc000) >> 14));\n"
+               "                MoveDataToVRAM(ToejamMapIcon, 16);")
+        new = "                TjeUploadSpriteRawWordsToTile(ToejamMapIcon, (unsigned int)tile, 16);"
+        if old not in src:
+            raise RuntimeError("map toejam icon upload pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("                tje_hw_vdp_cmd(VDP_WRITE_VRAM_BASE + (((tile << 5) & 0x3fff) << 16) + (((tile << 5) & 0xc000) >> 14));\n"
+               "                MoveDataToVRAM(EarlMapIcon, 16);")
+        new = "                TjeUploadSpriteRawWordsToTile(EarlMapIcon, (unsigned int)tile, 16);"
+        if old not in src:
+            raise RuntimeError("map earl icon upload pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("        tje_hw_vdp_cmd(VDP_WRITE_VRAM_BASE + (((tile << 5) & 0x3fff) << 16) + (((tile << 5) & 0xc000) >> 14));\n"
+               "        MoveDataToVRAM(ShipPieceMapIcon, 64);")
+        new = "        TjeUploadSpriteRawWordsToTile(ShipPieceMapIcon, (unsigned int)tile, 64);"
+        if old not in src:
+            raise RuntimeError("map ship piece icon upload pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/map/elevator_icon.c":
+        old = ("        tje_hw_vdp_cmd(VDP_WRITE_VRAM_BASE + (((tile << 5) & 0x3fff) << 16) +\n"
+               "                      (((tile << 5) & 0xc000) >> 14));\n"
+               "        MoveDataToVRAM(ElevatorMapIcon, 16);")
+        new = "        TjeUploadSpriteRawWordsToTile(ElevatorMapIcon, (unsigned int)tile, 16);"
+        if old not in src:
+            raise RuntimeError("elevator map icon upload pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/sprites/hide_player_sprites.c":
+        # Direct SAT writes beyond the legacy 80-record VRAM area must also
+        # update the native SAT shadow used by the expanded renderer.
+        old = "        tje_hw_vdp_data(1);"
+        new = "        tje_hw_vdp_data(1);\n        TjeSetShadowSpriteY((int)sprite_number, 1);"
+        if old not in src:
+            raise RuntimeError("hide player sprite SAT write pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/ui/pause.c":
+        # Both pause input polling loops are frame-driven on real hardware via VBlank.
+        src = src.replace("    for (;;) {\n        if (!reset_selected",
+                          "    for (;;) {\n        tje_native_wait_frame();\n        if (!reset_selected", 1)
+        src = src.replace("        for (;;) {\n            first_input =",
+                          "        for (;;) {\n            tje_native_wait_frame();\n            first_input =", 1)
+
+    if rel == "src/sprites/entity_visibility.c":
+        old = ("    short relative_x, relative_y, viewport_height, viewport_width;\n\n"
+               "    viewport_height = 112;\n"
+               "    viewport_width = 320;")
+        new = ("    short relative_x, relative_y, viewport_height, viewport_width, extra_x;\n\n"
+               "    viewport_height = 112;\n"
+               "    viewport_width = 320;\n"
+               "    extra_x = tje_hw_widescreen_active() ? 56 : 0;")
+        if old not in src:
+            raise RuntimeError("widescreen entity visibility setup not found")
+        src = src.replace(old, new, 1)
+        old = ("    if (entity->width + relative_x >= 0 &&\n"
+               "        viewport_width >= relative_x - entity->width &&")
+        new = ("    if (entity->width + relative_x + extra_x >= 0 &&\n"
+               "        viewport_width + extra_x >= relative_x - entity->width &&")
+        if old not in src:
+            raise RuntimeError("widescreen entity visibility bounds not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/presents/item_updates.c":
+        old = ("    short item_number, first_x, first_y, second_x, second_y;\n"
+               "    struct level_item *item;\n\n"
+               "    for (item_number = 0; item_number < count; ++item_number) {")
+        new = ("    short item_number, first_x, first_y, second_x, second_y, extra_x;\n"
+               "    struct level_item *item;\n\n"
+               "    extra_x = tje_hw_widescreen_active() ? 56 : 0;\n"
+               "    for (item_number = 0; item_number < count; ++item_number) {")
+        if old not in src:
+            raise RuntimeError("widescreen item visibility setup not found")
+        src = src.replace(old, new, 1)
+        old = ("              first_x + 20 > 0 && first_x < 340 && first_y + 20 > 0 &&\n"
+               "              ((item->kind < ITEM_LARGE_BASE && first_y < 244) ||\n"
+               "               (item->kind >= ITEM_LARGE_BASE && first_y < 288))) ||")
+        new = ("              first_x + 20 + extra_x > 0 && first_x < 340 + extra_x && first_y + 20 > 0 &&\n"
+               "              ((item->kind < ITEM_LARGE_BASE && first_y < 244) ||\n"
+               "               (item->kind >= ITEM_LARGE_BASE && first_y < 288))) ||")
+        if old not in src:
+            raise RuntimeError("widescreen item visibility primary bounds not found")
+        src = src.replace(old, new, 1)
+        old = ("              second_x + 20 > 0 && second_x < 340 && second_y + 20 > 0 &&\n"
+               "              ((item->kind < ITEM_LARGE_BASE && second_y < 132) ||\n"
+               "               (item->kind >= ITEM_LARGE_BASE && second_y < 176))))) {")
+        new = ("              second_x + 20 + extra_x > 0 && second_x < 340 + extra_x && second_y + 20 > 0 &&\n"
+               "              ((item->kind < ITEM_LARGE_BASE && second_y < 132) ||\n"
+               "               (item->kind >= ITEM_LARGE_BASE && second_y < 176))))) {")
+        if old not in src:
+            raise RuntimeError("widescreen item visibility secondary bounds not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/presents/telephone.c":
+        old = ("    short player_number, screen_x, screen_y;\n"
+               "    short earl_screen_x, earl_screen_y;\n\n"
+               "    telephone = &gTelephoneStates[telephone_number];")
+        new = ("    short player_number, screen_x, screen_y;\n"
+               "    short earl_screen_x, earl_screen_y, extra_x;\n\n"
+               "    extra_x = tje_hw_widescreen_active() ? 56 : 0;\n"
+               "    telephone = &gTelephoneStates[telephone_number];")
+        if old not in src:
+            raise RuntimeError("widescreen telephone setup not found")
+        src = src.replace(old, new, 1)
+        old = ("    if ((telephone->level == gPlayer1MapLevel && screen_x + 20 > 0 &&\n"
+               "         screen_x < 340 && screen_y + 20 > 0 && screen_y < 244) ||\n"
+               "        (telephone->level == gPlayer2MapLevel && gSplitScreenEnabled &&\n"
+               "         earl_screen_x + 20 > 0 && earl_screen_x < 340 &&\n"
+               "         earl_screen_y + 20 > 0 && earl_screen_y < 132)) {")
+        new = ("    if ((telephone->level == gPlayer1MapLevel && screen_x + 20 + extra_x > 0 &&\n"
+               "         screen_x < 340 + extra_x && screen_y + 20 > 0 && screen_y < 244) ||\n"
+               "        (telephone->level == gPlayer2MapLevel && gSplitScreenEnabled &&\n"
+               "         earl_screen_x + 20 + extra_x > 0 && earl_screen_x < 340 + extra_x &&\n"
+               "         earl_screen_y + 20 > 0 && earl_screen_y < 132)) {")
+        if old not in src:
+            raise RuntimeError("widescreen telephone visibility bounds not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/sprites/entity_sprite_rendering.c":
+        # Unpositioned cutscene parts are allocated ACTIVE with NULL sequence
+        # and frames; the 68000 read address 0 (ROM vectors) harmlessly, but
+        # the host must not dereference NULL. Skip them until positioned.
+        old = "            IsSpeechBubbleEntity(entity_number) || (!entity->frame_duration && entity->sprite_ready))\n            continue;"
+        new = "            IsSpeechBubbleEntity(entity_number) || (!entity->frame_duration && entity->sprite_ready) ||\n            !entity->sequence || !entity->frames)\n            continue;"
+        if old not in src:
+            raise RuntimeError("UpdateAndQueueEntitySprites skip condition not found")
+        src = src.replace(old, new, 1)
+        old = "    short primary_sprites[54], secondary_sprites[54];"
+        new = "    short primary_sprites[VIEWPORT_SPRITE_SLOT_COUNT], secondary_sprites[VIEWPORT_SPRITE_SLOT_COUNT];"
+        if old not in src:
+            raise RuntimeError("viewport sprite link arrays pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/cutscenes/sega_logo.c":
+        # Widescreen Sega logo: enter from the right edge and leave past the
+        # left margin; keep the original 4:3 path when widescreen is inactive.
+        old = "    gSegaPaletteUploadPending = 0;\n    gSegaVBlankSpriteUpdatesEnabled = 0;\n    gVBlankFunc = SegaLogoVBlank;"
+        new = "    tje_hw_set_scene_widescreen(1);\n    gSegaPaletteUploadPending = 0;\n    gSegaVBlankSpriteUpdatesEnabled = 0;\n    gVBlankFunc = SegaLogoVBlank;"
+        if old not in src:
+            raise RuntimeError("sega logo widescreen start pattern not found")
+        src = src.replace(old, new, 1)
+        old = "        character_x = 280;\n        character_y = 150;"
+        new = "        character_x = tje_hw_scene_widescreen_enabled() ? 384 : 280;\n        character_y = 150;"
+        if old not in src:
+            raise RuntimeError("sega logo ship start pattern not found")
+        src = src.replace(old, new, 1)
+        old = "        while (character_x > -50) {"
+        new = "        while (character_x > (tje_hw_scene_widescreen_enabled() ? -84 : -50)) {"
+        if old not in src:
+            raise RuntimeError("sega logo ship end pattern not found")
+        src = src.replace(old, new, 1)
+        old = "    gVBlankFunc = 0;\n}"
+        new = "    gVBlankFunc = 0;\n    tje_hw_set_scene_widescreen(0);\n}"
+        if old not in src:
+            raise RuntimeError("sega logo widescreen end pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/cutscenes/title_and_transition.c":
+        old = "    short random_word;\n    WaitForNextVBlank(1);"
+        new = "    short random_word;\n    tje_hw_set_scene_widescreen(3);\n    WaitForNextVBlank(1);"
+        if old not in src:
+            raise RuntimeError("title widescreen start pattern not found")
+        src = src.replace(old, new, 1)
+        old = "    VDP_CONTROL_WORD = VDP_MODE2_REGISTER | gMode2RegSoftcopy;\n    return start_pressed;\n}"
+        new = "    tje_hw_vdp_ctrl_word(VDP_MODE2_REGISTER | gMode2RegSoftcopy);\n    tje_hw_set_scene_widescreen(0);\n    return start_pressed;\n}"
+        # The earlier hardware transform has already rewritten the control write;
+        # match either the transformed or original spelling.
+        if old in src:
+            src = src.replace(old, new, 1)
+        else:
+            old2 = "    VDP_CONTROL_WORD = VDP_MODE2_REGISTER | gMode2RegSoftcopy;\n    return start_pressed;\n}"
+            # fall back is handled by transformed pattern below
+            old_t = "    tje_hw_vdp_ctrl_word(VDP_MODE2_REGISTER | gMode2RegSoftcopy);\n    return start_pressed;\n}"
+            new_t = "    tje_hw_vdp_ctrl_word(VDP_MODE2_REGISTER | gMode2RegSoftcopy);\n    tje_hw_set_scene_widescreen(0);\n    return start_pressed;\n}"
+            if old_t not in src:
+                raise RuntimeError("title widescreen end pattern not found")
+            src = src.replace(old_t, new_t, 1)
+
+    if rel == "src/cutscenes/intro.c":
+        old = "    short interrupted;\n\n    gRequestedMusicSelection = MUSIC_SCENE_DEFAULT;"
+        new = "    short interrupted;\n\n    tje_hw_set_scene_widescreen(2);\n    gRequestedMusicSelection = MUSIC_SCENE_DEFAULT;"
+        if old not in src:
+            raise RuntimeError("intro widescreen start pattern not found")
+        src = src.replace(old, new, 1)
+        old = "    tje_hw_vdp_data(gCamera1PendingX);\n    return interrupted;\n}"
+        new = "    tje_hw_vdp_data(gCamera1PendingX);\n    tje_hw_set_scene_widescreen(0);\n    return interrupted;\n}"
+        if old not in src:
+            raise RuntimeError("intro widescreen end pattern not found")
+        src = src.replace(old, new, 1)
+        # Crash-screen widescreen background: repeat the packed 20x14 blocks
+        # through the right-hand margin (columns 40..63).
+        old = ("    JamOutDrawPackedBackgroundBlock(20, 14);\n"
+               "    WaitForNextVBlank(1);")
+        new = ("    JamOutDrawPackedBackgroundBlock(20, 14);\n"
+               "    if (tje_hw_scene_widescreen_enabled()) {\n"
+               "        JamOutDrawPackedBackgroundBlock(40, 0);\n"
+               "        JamOutDrawPackedBackgroundBlock(60, 0);\n"
+               "        JamOutDrawPackedBackgroundBlock(40, 14);\n"
+               "        JamOutDrawPackedBackgroundBlock(60, 14);\n"
+               "    }\n"
+               "    WaitForNextVBlank(1);")
+        if old not in src:
+            raise RuntimeError("intro crash widescreen pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/ui/main_menu.c":
+        # Widescreen menu scenes: full-width starfield plus window border
+        # extension for the Who / What / Jam Out / controller menus.
+        old = ("    struct menu_item *selected;\n\n"
+               "    WaitForNextVBlank(1);")
+        new = ("    struct menu_item *selected;\n\n"
+               "    tje_hw_set_scene_widescreen(5);\n"
+               "    WaitForNextVBlank(1);")
+        if old not in src:
+            raise RuntimeError("menu widescreen start pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("    tje_hw_vdp_ctrl_word(0x9100);\n"
+               "    tje_hw_vdp_ctrl_word(0x9200);\n"
+               "    return selected->selection;\n"
+               "}")
+        new = ("    tje_hw_vdp_ctrl_word(0x9100);\n"
+               "    tje_hw_vdp_ctrl_word(0x9200);\n"
+               "    tje_hw_set_scene_widescreen(0);\n"
+               "    return selected->selection;\n"
+               "}")
+        if old not in src:
+            raise RuntimeError("menu widescreen end pattern not found")
+        src = src.replace(old, new, 1)
+
+        # Game-over screen: use the same full-width starfield/window scene as
+        # the menus so its purple border and starry backdrop extend across the
+        # entire 424px view instead of only the centered 320px region.
+        old = ("void ShowGameOverAndReset()\n"
+               "{\n"
+               "    DrawMenuWindowFrame(0);\n")
+        new = ("void ShowGameOverAndReset()\n"
+               "{\n"
+               "    tje_hw_set_scene_widescreen(5);\n"
+               "    DrawMenuWindowFrame(0);\n")
+        if old not in src:
+            raise RuntimeError("game over widescreen start pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("        ClearVideoRAM();\n"
+               "        RestartFromResetEntry();\n")
+        new = ("        ClearVideoRAM();\n"
+               "        tje_hw_set_scene_widescreen(0);\n"
+               "        RestartFromResetEntry();\n")
+        if old not in src:
+            raise RuntimeError("game over widescreen end pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/ui/window_panels.c":
+        # Extend the 40x28 menu window border across the 64-column plane for
+        # the 424px view (visible columns 58..63 and 0..46). The extra border
+        # tiles are deterministic so the PRNG sequence stays identical to 4:3.
+        old = ("        }\n"
+               "    }\n"
+               "    tje_hw_vdp_ctrl_word(0x911e);\n"
+               "    tje_hw_vdp_ctrl_word(0x921c);\n"
+               "}")
+        new = ("        }\n"
+               "    }\n"
+               "    if (tje_hw_scene_widescreen_enabled()) {\n"
+               "        for (row = 1; row < 27; ++row) {\n"
+               "            tje_hw_vdp_cmd(VDP_WRITE_WINDOW + ((long)row << 23));\n"
+               "            tje_hw_vdp_data(filled ? 0x85b4 : VDP_TILE_PRIORITY);\n"
+               "            tje_hw_vdp_cmd(VDP_WRITE_WINDOW + ((long)row << 23) + (39 << 17));\n"
+               "            tje_hw_vdp_data(filled ? 0x85b4 : VDP_TILE_PRIORITY);\n"
+               "        }\n"
+               "        for (row = 0; row < 28; ++row) {\n"
+               "            tje_hw_vdp_cmd(VDP_WRITE_WINDOW + ((long)row << 23) + (40 << 17));\n"
+               "            for (column = 40; column < 64; ++column) {\n"
+               "                if (row == 0 || row == 27 || column == 46 || column == 58) {\n"
+               "                    tile = 41 + ((row * 3 + column) & 3);\n"
+               "                    if ((row + column) & 1)\n"
+               "                        tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+               "                    if ((row * 3 + column) & 1)\n"
+               "                        tile |= VDP_TILE_VERTICAL_FLIP;\n"
+               "                    tje_hw_vdp_data(0x8580 + tile);\n"
+               "                } else if (filled)\n"
+               "                    tje_hw_vdp_data(0x85b4);\n"
+               "                else\n"
+               "                    tje_hw_vdp_data(VDP_TILE_PRIORITY);\n"
+               "            }\n"
+               "        }\n"
+               "    }\n"
+               "    tje_hw_vdp_ctrl_word(0x911e);\n"
+               "    tje_hw_vdp_ctrl_word(0x921c);\n"
+               "}")
+        if src.count(old) != 1:
+            raise RuntimeError("menu window widescreen pattern not unique")
+        src = src.replace(old, new, 1)
+
+        # Final-level Funkotron nested border is on the fixed plane B; extend
+        # the double border around the 53-column (424px) tile-aligned view.
+        nested_marker = "/* Upload auxiliary tiles and draw a nested border. */"
+        nested_helper = (
+            "void TjeDrawNestedWindowWidescreen()\n"
+            "{\n"
+            "    short row, column, pass, screen_column, base_column, count;\n"
+            "    unsigned short tile;\n"
+            "    for (row = 0; row < 28; ++row) {\n"
+            "        for (pass = 0; pass < 2; ++pass) {\n"
+            "            if (pass == 0) { count = 6; base_column = 58; screen_column = 0; }\n"
+            "            else { count = 47; base_column = 0; screen_column = 6; }\n"
+            "            tje_hw_vdp_cmd(VDP_WRITE_PLANE_B + ((long)row << 23) +\n"
+            "                           ((long)base_column << 17));\n"
+            "            for (column = 0; column < count; ++column) {\n"
+            "                short s = screen_column + column;\n"
+            "                if (row == 0 || row == 27 || s == 0 || s == 52)\n"
+            "                    tile = 0xe1d1;\n"
+            "                else if (row == 1 || row == 26 || s == 1 || s == 51)\n"
+            "                    tile = 0xe1cd;\n"
+            "                else if ((s == 2 || s == 50) && row > 2 && row < 25) {\n"
+            "                    tile = 0xe1ce;\n"
+            "                    if (s != 2)\n"
+            "                        tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "                } else if ((row == 2 || row == 25) && s > 2 && s < 50) {\n"
+            "                    tile = 0xe1cf;\n"
+            "                    if (row != 2)\n"
+            "                        tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "                } else if (row == 2 && s == 2)\n"
+            "                    tile = 0xe1d0;\n"
+            "                else if (row == 25 && s == 2)\n"
+            "                    tile = 0xf1d0;\n"
+            "                else if (row == 2 && s == 50)\n"
+            "                    tile = 0xe9d0;\n"
+            "                else if (row == 25 && s == 50)\n"
+            "                    tile = 0xf9d0;\n"
+            "                else\n"
+            "                    tile = VDP_TILE_PRIORITY;\n"
+            "                tje_hw_vdp_data(tile);\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+        )
+        if nested_marker not in src:
+            raise RuntimeError("nested window marker not found")
+        src = src.replace(nested_marker, nested_helper + nested_marker, 1)
+        old = ("    for (row = 0; row < 28; ++row) {\n"
+               "        tje_hw_vdp_cmd(VDP_WRITE_PLANE_B + ((long)row << 23));\n"
+               "        for (column = 0; column < 40; ++column) {\n"
+               "            if (row == 0 || row == 27 || column == 0 || column == 39)\n"
+               "                tile = 0xe1d1;")
+        new = ("    if (tje_hw_scene_widescreen_enabled()) {\n"
+               "        TjeDrawNestedWindowWidescreen();\n"
+               "        return;\n"
+               "    }\n"
+               "    for (row = 0; row < 28; ++row) {\n"
+               "        tje_hw_vdp_cmd(VDP_WRITE_PLANE_B + ((long)row << 23));\n"
+               "        for (column = 0; column < 40; ++column) {\n"
+               "            if (row == 0 || row == 27 || column == 0 || column == 39)\n"
+               "                tile = 0xe1d1;")
+        if src.count(old) != 1:
+            raise RuntimeError("nested window loop pattern not unique")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/cutscenes/funkotron_scene.c":
+        # Widescreen final-level scene sprites: create flowers/characters just
+        # outside the 424px view instead of the old 320px bounds.
+        old = ("    short descriptor_number = 0;\n"
+               "    short placement_number, screen_x, maximum_y, half_width;\n"
+               "    short screen_y;\n"
+               "    short object_number, player_number, interaction;\n"
+               "    struct scene_descriptor *descriptor;\n"
+               "    struct object_state *object;\n\n"
+               "    descriptor = FunkatronSceneDescriptors;")
+        new = ("    short descriptor_number = 0;\n"
+               "    short placement_number, screen_x, maximum_y, half_width, extra_x;\n"
+               "    short screen_y;\n"
+               "    short object_number, player_number, interaction;\n"
+               "    struct scene_descriptor *descriptor;\n"
+               "    struct object_state *object;\n\n"
+               "    extra_x = tje_hw_widescreen_active() ? 56 : 0;\n"
+               "    descriptor = FunkatronSceneDescriptors;")
+        if old not in src:
+            raise RuntimeError("funkotron scene setup pattern not found")
+        src = src.replace(old, new, 1)
+        old = "        if (screen_x + half_width > 0 && screen_x < half_width + 320 &&\n"
+        new = "        if (screen_x + half_width + extra_x > 0 && screen_x < half_width + 320 + extra_x &&\n"
+        if old not in src:
+            raise RuntimeError("funkotron scene bounds pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/jamout/jamout.c":
+        # Helper for drawing a partial packed-background block on the plane.
+        marker = "/* Upload the 14 by 20 packed background at a tile coordinate. */"
+        helper = (
+            "/* Draw columns [first, first + count) of a packed background block. */\n"
+            "void TjeJamOutDrawPackedBackgroundRange(x, y, first, count)\n"
+            "short x, y, first, count;\n"
+            "{\n"
+            "    short row, column, tile;\n"
+            "    for (row = 0; row < 14; ++row) {\n"
+            "        tje_hw_vdp_cmd((((y + row) << 23) + VDP_WRITE_PLANE_B) + (x << 17));\n"
+            "        for (column = 0; column < count; ++column) {\n"
+            "            tile = CrashPackedTilemapB[row][first + column];\n"
+            "            if (tile & BYTEMAP_HORIZONTAL_FLIP)\n"
+            "                tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "            if (tile & BYTEMAP_VERTICAL_FLIP)\n"
+            "                tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "            tile &= BYTEMAP_FLIP_CLEAR_MASK;\n"
+            "            tje_hw_vdp_data(tile + 0xa233);\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+        )
+        if marker not in src:
+            raise RuntimeError("jamout packed block marker not found")
+        src = src.replace(marker, helper + marker, 1)
+
+        # The Jam Out menu returns with blanking disabled, so WaitForNextVBlank
+        # is a no-op while waiting for the initiating button to be released.
+        # Yield explicitly instead of spinning on this frame's input snapshot.
+        old = ("    while (GetCtrl1Input() | GetCtrl2Input())\n"
+               "        WaitForNextVBlank(1);")
+        new = ("    while (GetCtrl1Input() | GetCtrl2Input())\n"
+               "        tje_native_wait_frame();")
+        if old not in src:
+            raise RuntimeError("jamout input-release wait pattern not found")
+        src = src.replace(old, new, 1)
+
+        # Widescreen Jam Out: the lead-pair background already spans the full
+        # 64-column plane; also extend the four-pair packed background into
+        # the right-hand margin and enter/leave the widescreen scene.
+        old = ("    while (GetCtrl1Input() | GetCtrl2Input())\n"
+               "        tje_native_wait_frame();\n"
+               "    gMode2RegSoftcopy &= 0x3c;")
+        new = ("    while (GetCtrl1Input() | GetCtrl2Input())\n"
+               "        tje_native_wait_frame();\n"
+               "    tje_hw_set_scene_widescreen(6);\n"
+               "    gMode2RegSoftcopy &= 0x3c;")
+        if old not in src:
+            raise RuntimeError("jamout widescreen start pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("    gSharedTileSpriteCopiesEnabled = 0;\n"
+               "    CutsceneReleaseFlaggedEntityRange();\n"
+               "}")
+        new = ("    gSharedTileSpriteCopiesEnabled = 0;\n"
+               "    CutsceneReleaseFlaggedEntityRange();\n"
+               "    tje_hw_set_scene_widescreen(0);\n"
+               "}")
+        if old not in src:
+            raise RuntimeError("jamout widescreen end pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("    JamOutDrawPackedBackgroundBlock(0, 0);\n"
+               "    JamOutDrawPackedBackgroundBlock(20, 0);\n"
+               "    JamOutDrawPackedBackgroundBlock(0, 14);\n"
+               "    JamOutDrawPackedBackgroundBlock(20, 14);")
+        new = (old + "\n"
+               "    if (tje_hw_scene_widescreen_enabled()) {\n"
+               "        JamOutDrawPackedBackgroundBlock(40, 0);\n"
+               "        JamOutDrawPackedBackgroundBlock(40, 14);\n"
+               "        TjeJamOutDrawPackedBackgroundRange(57, 0, 13, 7);\n"
+               "        TjeJamOutDrawPackedBackgroundRange(57, 14, 13, 7);\n"
+               "    }")
+        if old not in src:
+            raise RuntimeError("jamout four-pair widescreen pattern not found")
+        src = src.replace(old, new, 1)
+
+        old = ("    short row, column, tile;\n"
+               "    for (row = 0; row < 14; ++row) {\n"
+               "        tje_hw_vdp_cmd((((y + row) << 23) + VDP_WRITE_PLANE_B) + (x << 17));\n"
+               "        for (column = 0; column < 20; ++column) {")
+        new = ("    short row, column, tile, columns = 20;\n"
+               "    if (x + columns > 64) columns = 64 - x;\n"
+               "    for (row = 0; row < 14; ++row) {\n"
+               "        tje_hw_vdp_cmd((((y + row) << 23) + VDP_WRITE_PLANE_B) + (x << 17));\n"
+               "        for (column = 0; column < columns; ++column) {")
+        if old not in src:
+            raise RuntimeError("jamout packed block widescreen pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/ship/ship_screen_and_collection.c":
+        # Widescreen ship status / piece-found screens. Ship screens draw a
+        # full-screen window plane: repeat the 8-column background blocks to
+        # all 64 columns and frame the visible 53-column (424px) view with the
+        # randomized border. The 4:3 path keeps the original 40-column layout.
+        ship_helper = (
+            "void TjeConsumeShipBorderRandom()\n"
+            "{\n"
+            "    unsigned short tile;\n"
+            "    short column, row;\n"
+            "    for (row = 0; row < 28; ++row) {\n"
+            "        for (column = 0; column < 40; ++column) {\n"
+            "            if (row == 0 || row == 27 || column == 0 || column == 39) {\n"
+            "                tile = GetRandomNumber() & 3;\n"
+            "                tile += 41;\n"
+            "                if (GetRandomNumber() & 1) {\n"
+            "                    tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "                    tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "                }\n"
+            "                (void)tile;\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+            "void TjeDrawShipWidescreenBorder()\n"
+            "{\n"
+            "    unsigned short tile;\n"
+            "    short column, row;\n"
+            "    for (row = 0; row < 28; ++row) {\n"
+            "        for (column = 0; column < 64; ++column) {\n"
+            "            if (row != 0 && row != 27 && column != 58 && column != 46)\n"
+            "                continue;\n"
+            "            tje_hw_vdp_cmd((VDP_WRITE_WINDOW + (row << 23)) + (column << 17));\n"
+            "            tile = 41 + ((row * 3 + column) & 3);\n"
+            "            if ((row + column) & 1)\n"
+            "                tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "            if ((row * 3 + column) & 1)\n"
+            "                tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "            tje_hw_vdp_data(tile + 0x8580L);\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+        )
+        ship_marker = "/* Fill the ship-screen plane and random star border, then install palettes. */"
+        if ship_marker not in src:
+            raise RuntimeError("ship screen marker not found")
+        src = src.replace(ship_marker, ship_helper + ship_marker, 1)
+
+        old = ("    short first_tile, column, row, page;\n"
+               "    register short repeat;\n"
+               "    unsigned short tile;\n\n"
+               "    for (page = 0; page < 4; ++page) {")
+        new = ("    short first_tile, column, row, page;\n"
+               "    register short repeat;\n"
+               "    unsigned short tile;\n\n"
+               "    tje_hw_set_scene_widescreen(4);\n"
+               "    for (page = 0; page < 4; ++page) {")
+        if old not in src:
+            raise RuntimeError("ship screen init start not found")
+        src = src.replace(old, new, 1)
+
+        old = ("            for (repeat = 0; repeat < 5; ++repeat) {\n"
+               "                first_tile = ((page ^ repeat) & 1) << 6;")
+        new = ("            for (repeat = 0; repeat < (tje_hw_scene_widescreen_enabled() ? 8 : 5); ++repeat) {\n"
+               "                first_tile = ((page ^ repeat) & 1) << 6;")
+        if old not in src:
+            raise RuntimeError("ship screen background repeat not found")
+        src = src.replace(old, new, 1)
+
+        border_old = (
+            "    for (row = 0; row < 28; ++row) {\n"
+            "        for (column = 0; column < 40; ++column) {\n"
+            "            if (row == 0 || row == 27 || column == 0 || column == 39) {\n"
+            "                tile = GetRandomNumber() & 3;\n"
+            "                tile += 41;\n"
+            "                if (GetRandomNumber() & 1) {\n"
+            "                    tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "                    tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "                }\n"
+            "                tje_hw_vdp_cmd((VDP_WRITE_WINDOW + (row << 23)) + (column << 17));\n"
+            "                tje_hw_vdp_data(tile + 0x8580L);\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+        )
+        border_new = (
+            "    if (tje_hw_scene_widescreen_enabled()) {\n"
+            "        TjeConsumeShipBorderRandom();\n"
+            "        TjeDrawShipWidescreenBorder();\n"
+            "    } else\n"
+            "        for (row = 0; row < 28; ++row) {\n"
+            "            for (column = 0; column < 40; ++column) {\n"
+            "                if (row == 0 || row == 27 || column == 0 || column == 39) {\n"
+            "                    tile = GetRandomNumber() & 3;\n"
+            "                    tile += 41;\n"
+            "                    if (GetRandomNumber() & 1) {\n"
+            "                        tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "                        tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "                    }\n"
+            "                    tje_hw_vdp_cmd((VDP_WRITE_WINDOW + (row << 23)) + (column << 17));\n"
+            "                    tje_hw_vdp_data(tile + 0x8580L);\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+        )
+        init_pos = src.index("void InitializeShipScreenTilemapAndPalettes()")
+        bpos = src.find(border_old, init_pos)
+        if bpos < 0:
+            raise RuntimeError("ship screen border loop not found")
+        src = src[:bpos] + border_new + src[bpos + len(border_old):]
+
+        old = ("        WaitForShipScreenAcknowledgement(player_number);\n"
+               "        gMode2RegSoftcopy &= 0x3c;")
+        new = ("        WaitForShipScreenAcknowledgement(player_number);\n"
+               "        tje_hw_set_scene_widescreen(0);\n"
+               "        gMode2RegSoftcopy &= 0x3c;")
+        if old not in src:
+            raise RuntimeError("ship acknowledgement return pattern not found")
+        src = src.replace(old, new, 1)
+
+        old = ("    } else\n"
+               "        PlayShipCompletionSequence(player_number);")
+        new = ("    } else {\n"
+               "        tje_hw_set_scene_widescreen(0);\n"
+               "        PlayShipCompletionSequence(player_number);\n"
+               "    }")
+        if old not in src:
+            raise RuntimeError("ship completion handoff not found")
+        src = src.replace(old, new, 1)
+
+        # Completed-ship sequence uses the full-screen window plane with a
+        # checkerboard transition background and random border.
+        comp_helper = (
+            "void TjeDrawShipCompletionWidescreen()\n"
+            "{\n"
+            "    short row, column;\n"
+            "    unsigned short tile;\n"
+            "    /* Restore the old 4:3 vertical border columns to the background. */\n"
+            "    for (row = 1; row < 27; ++row) {\n"
+            "        tje_hw_vdp_cmd((VDP_WRITE_WINDOW + (row << 23)) + (0 << 17));\n"
+            "        tile = TransitionBackgroundTileOffsets[row & 7][0] + 1;\n"
+            "        tje_hw_vdp_data(tile + 0xa000L);\n"
+            "        tje_hw_vdp_cmd((VDP_WRITE_WINDOW + (row << 23)) + (39 << 17));\n"
+            "        tile = TransitionBackgroundTileOffsets[row & 7][7] + 1;\n"
+            "        tje_hw_vdp_data(tile + 0xa000L);\n"
+            "    }\n"
+            "    /* Extend top/bottom border through column 63. */\n"
+            "    for (row = 0; row < 28; row += 27) {\n"
+            "        tje_hw_vdp_cmd(VDP_WRITE_WINDOW + ((long)row << 23) + (40 << 17));\n"
+            "        for (column = 40; column < 64; ++column) {\n"
+            "            tile = 41 + ((row * 3 + column) & 3);\n"
+            "            if ((row + column) & 1)\n"
+            "                tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "            if ((row * 3 + column) & 1)\n"
+            "                tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "            tje_hw_vdp_data(tile + 0x8580L);\n"
+            "        }\n"
+            "    }\n"
+            "    /* Outer vertical border at visible widescreen edges (columns 58/46). */\n"
+            "    for (row = 1; row < 27; ++row) {\n"
+            "        column = 58;\n"
+            "        tile = 41 + ((row * 3 + column) & 3);\n"
+            "        if ((row + column) & 1) tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "        if ((row * 3 + column) & 1) tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "        tje_hw_vdp_cmd((VDP_WRITE_WINDOW + (row << 23)) + (column << 17));\n"
+            "        tje_hw_vdp_data(tile + 0x8580L);\n"
+            "        column = 46;\n"
+            "        tile = 41 + ((row * 3 + column) & 3);\n"
+            "        if ((row + column) & 1) tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "        if ((row * 3 + column) & 1) tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "        tje_hw_vdp_cmd((VDP_WRITE_WINDOW + (row << 23)) + (column << 17));\n"
+            "        tje_hw_vdp_data(tile + 0x8580L);\n"
+            "    }\n"
+            "}\n\n"
+        )
+        comp_marker = "/* Run the 480-tick ship completion sequence and restore the game scene. */"
+        if comp_marker not in src:
+            raise RuntimeError("ship completion marker not found")
+        src = src.replace(comp_marker, comp_helper + comp_marker, 1)
+        old = ("    short repeat, column, row, page;\n"
+               "    unsigned short tile;\n"
+               "    short sound_stage = 1;\n\n"
+               "    WaitForNextVBlank(1);")
+        new = ("    short repeat, column, row, page;\n"
+               "    unsigned short tile;\n"
+               "    short sound_stage = 1;\n\n"
+               "    tje_hw_set_scene_widescreen(4);\n"
+               "    WaitForNextVBlank(1);")
+        if old not in src:
+            raise RuntimeError("ship completion start pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("            for (repeat = 0; repeat < 6; ++repeat) {\n"
+               "                for (column = 0; column < 8; ++column) {\n"
+               "                    tile = TransitionBackgroundTileOffsets[row][column] + 1;")
+        new = ("            for (repeat = 0; repeat < (tje_hw_scene_widescreen_enabled() ? 8 : 6); ++repeat) {\n"
+               "                for (column = 0; column < 8; ++column) {\n"
+               "                    tile = TransitionBackgroundTileOffsets[row][column] + 1;")
+        if old not in src:
+            raise RuntimeError("ship completion background pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("    gFrameCounter = 0;\n"
+               "    gShipBackgroundAnimationTimer = 0;")
+        new = ("    if (tje_hw_scene_widescreen_enabled())\n"
+               "        TjeDrawShipCompletionWidescreen();\n"
+               "    gFrameCounter = 0;\n"
+               "    gShipBackgroundAnimationTimer = 0;")
+        if old not in src:
+            raise RuntimeError("ship completion border follow pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/cutscenes/ending.c":
+        # Ending cutscenes own full-width starfield/metatile/border planes.
+        old = ("void PlayEndingSequence()\n"
+               "{\n"
+               "    gRequestedMusicSelection = MUSIC_SCENE_DEFAULT;")
+        new = ("void PlayEndingSequence()\n"
+               "{\n"
+               "    tje_hw_set_scene_widescreen(7);\n"
+               "    gRequestedMusicSelection = MUSIC_SCENE_DEFAULT;")
+        if old not in src:
+            raise RuntimeError("ending start pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("    CutsceneReleaseTextEntities();\n"
+               "    ClearLowerVramTilemap();\n"
+               "    CutsceneReleaseFlaggedEntityRange();\n"
+               "}")
+        new = ("    CutsceneReleaseTextEntities();\n"
+               "    ClearLowerVramTilemap();\n"
+               "    CutsceneReleaseFlaggedEntityRange();\n"
+               "    tje_hw_set_scene_widescreen(0);\n"
+               "}")
+        if old not in src:
+            raise RuntimeError("ending end pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/elevator/elevator_scene.c":
+        # Final level (Funkotron): scene mode 8 keeps the scrolling map fill
+        # while shifting to a tile-aligned widescreen view whose fixed plane-B
+        # nested border wraps around the full 424px frame.
+        old = ("    gMode2RegSoftcopy &= 0x3c;\n"
+               "    tje_hw_vdp_ctrl_word(VDP_MODE2_REGISTER | gMode2RegSoftcopy);\n"
+               "    LoadFinalLevelMap();")
+        new = ("    gMode2RegSoftcopy &= 0x3c;\n"
+               "    tje_hw_vdp_ctrl_word(VDP_MODE2_REGISTER | gMode2RegSoftcopy);\n"
+               "    tje_hw_set_scene_widescreen(8);\n"
+               "    LoadFinalLevelMap();")
+        if old not in src:
+            raise RuntimeError("final level load pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/cutscenes/title_and_transition.c":
+        # Widescreen intro border: draw the full outer frame around the 424px
+        # view. Intro scenes use a 48px left / 56px right tile-aligned view.
+        helper = (
+            "void TjeConsumeCutsceneBorderRandom()\n"
+            "{\n"
+            "    unsigned short tile;\n"
+            "    short column, row;\n"
+            "    for (row = 0; row < 28; ++row) {\n"
+            "        for (column = 0; column < 40; ++column) {\n"
+            "            if (row == 0 || row == 27 || column == 0 || column == 39) {\n"
+            "                tile = (GetRandomNumber() & 3) + 41;\n"
+            "                if ((int)GetRandomNumber() & 1) {\n"
+            "                    tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "                    tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "                }\n"
+            "                (void)tile;\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+            "void TjeCutsceneDrawWidescreenBorder()\n"
+            "{\n"
+            "    unsigned short tile;\n"
+            "    short column, row;\n"
+            "    for (row = 0; row < 28; ++row) {\n"
+            "        for (column = 0; column < 64; ++column) {\n"
+            "            if (row != 0 && row != 27 && column != 58 && column != 46)\n"
+            "                continue;\n"
+            "            tje_hw_vdp_cmd(VDP_WRITE_PLANE_A + (row << 23) + (column << 17));\n"
+            "            tile = 41 + ((row * 3 + column) & 3);\n"
+            "            if ((row + column) & 1)\n"
+            "                tile |= VDP_TILE_HORIZONTAL_FLIP;\n"
+            "            if ((row * 3 + column) & 1)\n"
+            "                tile |= VDP_TILE_VERTICAL_FLIP;\n"
+            "            tje_hw_vdp_data(0x8580 + tile);\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+        )
+        marker = "/* Draw randomized edge tiles, optionally clearing the interior as well. */"
+        if marker not in src:
+            raise RuntimeError("cutscene border marker not found")
+        src = src.replace(marker, helper + marker, 1)
+        # Inject the widescreen path right after the initial VBlank wait so the
+        # original K&R declarations and 4:3 fallback remain untouched.
+        fstart = src.index("void CutsceneDrawRandomizedScreenBorder")
+        fend = src.index("/* Draw the same randomized border around an inclusive tile rectangle. */", fstart)
+        orig = src[fstart:fend]
+        wait = "    WaitForNextVBlank(1);\n"
+        if wait not in orig:
+            raise RuntimeError("cutscene border wait pattern not found")
+        wide_branch = (
+            "    if (tje_hw_scene_widescreen_enabled()) {\n"
+            "        TjeConsumeCutsceneBorderRandom();\n"
+            "        if (clear_interior) {\n"
+            "            for (row = 0; row < 28; ++row) {\n"
+            "                tje_hw_vdp_cmd(VDP_WRITE_PLANE_A + (row << 23));\n"
+            "                for (column = 0; column < 64; ++column)\n"
+            "                    tje_hw_vdp_data(VDP_TILE_PRIORITY);\n"
+            "            }\n"
+            "        }\n"
+            "        TjeCutsceneDrawWidescreenBorder();\n"
+            "        return;\n"
+            "    }\n"
+        )
+        orig = orig.replace(wait, wait + wide_branch, 1)
+        src = src[:fstart] + orig + src[fend:]
+        # Inner rectangle borders (driving / falling scenes) also get the full
+        # widescreen outer frame.
+        old = ("                tje_hw_vdp_data(0x8580 + tile);\n"
+               "            } else\n"
+               "                tje_hw_vdp_data(0x8244);\n"
+               "    }\n"
+               "}")
+        new = ("                tje_hw_vdp_data(0x8580 + tile);\n"
+               "            } else\n"
+               "                tje_hw_vdp_data(0x8244);\n"
+               "    }\n"
+               "    if (tje_hw_scene_widescreen_enabled())\n"
+               "        TjeCutsceneDrawWidescreenBorder();\n"
+               "}")
+        if old not in src:
+            raise RuntimeError("cutscene rectangle border pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/cutscenes/sega_logo.c":
+        old = "    while (gFrameCounter < start_time + 120) {\n"
+        new = "    while (gFrameCounter < start_time + 120) {\n        tje_native_wait_frame();\n"
+        if old not in src:
+            raise RuntimeError("sega palette wait loop not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/core/startup_and_main_loop.c":
+        # Signal the native renderer during the split-screen transition so the
+        # widescreen display can extend the wipe and black background full-width.
+        old = ("        if (animate) {\n"
+               "            AnimateSplitScreenWipe();\n"
+               "            AnimatePlayersIntoSplitViews();\n"
+               "        }")
+        new = ("        if (animate) {\n"
+               "            TjeSetSplitTransition(1);\n"
+               "            AnimateSplitScreenWipe();\n"
+               "            TjeSetSplitTransition(2);\n"
+               "            AnimatePlayersIntoSplitViews();\n"
+               "            TjeSetSplitTransition(0);\n"
+               "        }")
+        if old not in src:
+            raise RuntimeError("split transition hook pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/sprites/sprite_slots.c":
+        # Do not allocate the extended tile group whose index range contains
+        # the static split-screen divider tile (0x5a9, in group 101).
+        old = ("    for (index = 0; index < SPRITE_TILE_GROUP_COUNT; ++index) {\n"
+               "        if (!gSpriteTileGroupAllocated[index]) {")
+        new = ("    for (index = 0; index < SPRITE_TILE_GROUP_COUNT; ++index) {\n"
+               "        if (index == SPRITE_TILE_RESERVED_GROUP) {\n"
+               "            run = 0;\n"
+               "            continue;\n"
+               "        }\n"
+               "        if (!gSpriteTileGroupAllocated[index]) {")
+        if old not in src:
+            raise RuntimeError("reserved sprite tile group pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/map/land_processing.c":
+        # Uninitialised unused coordinates: initialize for deterministic host behaviour.
+        src = src.replace("    short current_row, current_column, object_number, bank_count;\n",
+                          "    short current_row = 0, current_column = 0, object_number, bank_count;\n", 1)
+
+    # Hardware-sprite tables contain mixed byte and word fields, so DMA them
+    # through the struct-aware serializer instead of a generic word copy.
+    src = src.replace("DmaCopyWordsToVram(gHardwareSpriteTable,", "TjeDmaHardwareSpritesToVram(gHardwareSpriteTable,")
+    src = src.replace("DmaCopyWordsToVram(&sprites[0],", "TjeDmaHardwareSpritesToVram(&sprites[0],")
+    src = src.replace("DmaCopyWordsToVram(sprites,", "TjeDmaHardwareSpritesToVram(sprites,")
+    src = src.replace("DmaCopyWordsToVram(gHudHardwareSpriteBytes,", "TjeDmaHardwareSpritesToVram(gHudHardwareSpriteBytes,")
+    # The expanded hardware sprite table uploads all records to the native SAT
+    # shadow; the map-screen local tables still use their 80-record count.
+    src = src.replace("TjeDmaHardwareSpritesToVram(gHardwareSpriteTable, 0xf800, 320)",
+                      "TjeDmaHardwareSpritesToVram(gHardwareSpriteTable, 0xf800, HARDWARE_SPRITE_COUNT * 4)")
+    src = src.replace("TjeDmaHardwareSpritesToVram(gHardwareSpriteTable, 0xf800L, 320)",
+                      "TjeDmaHardwareSpritesToVram(gHardwareSpriteTable, 0xf800L, HARDWARE_SPRITE_COUNT * 4)")
+
+    # Route raw tile-data MoveDataToVRAM calls through the byte-order-aware helper.
+    if rel != "src/camera/camera_tiles_and_scroll.c":
+        src = src.replace("MoveDataToVRAM(", "TjeUploadRawWordsToVram(")
+
+    return src
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", default="src/native/game/src")
+    ap.add_argument("--out", default="build/native/game")
+    args = ap.parse_args()
+    src_root = Path(args.src)
+    out_root = Path(args.out)
+    for p in sorted(src_root.rglob("*.c")):
+        rel = p.relative_to(src_root.parent).as_posix()
+        text = p.read_text()
+        text = transform_hw(text)
+        text = patch_common(rel, text)
+        dst = out_root / p.relative_to(src_root)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists() or dst.read_text() != text:
+            dst.write_text(text)
+    print(f"prepared {len(list(out_root.rglob('*.c')))} sources into {out_root}")
+
+
+if __name__ == "__main__":
+    main()
