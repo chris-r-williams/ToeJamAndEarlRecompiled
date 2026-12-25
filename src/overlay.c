@@ -10,6 +10,7 @@ enum {
     O_RESUME = 0,
     O_SCALE,
     O_WIDE,
+    O_SIDE,
     O_INTEGER,
     O_VSYNC,
     O_FULLSCREEN,
@@ -90,6 +91,9 @@ static void adjust(TjeOverlay *ov, int dir, bool activate)
         break;
     case O_WIDE:
         cfg->widescreen = activate ? !cfg->widescreen : (dir > 0);
+        break;
+    case O_SIDE:
+        cfg->side_by_side_split = activate ? !cfg->side_by_side_split : (dir > 0);
         break;
     case O_INTEGER:
         cfg->integer_scale = activate ? !cfg->integer_scale : (dir > 0);
@@ -236,7 +240,7 @@ TjeOverlayAction tje_overlay_frame(TjeOverlay *ov, SDL_Renderer *ren,
 
     /* Draw overlay */
     tje_ui_dim(ren, 0.68f);
-    float px = 310, py = 44, pw = 660, ph = 632;
+    float px = 310, py = 44, pw = 660, ph = 660;
     tje_ui_panel(ren, px, py, pw, ph, (SDL_Color){ 16, 12, 40, 248 }, O_BORDER, O_PINK);
     float pulse = 0.7f + 0.3f * (float)sin(now * 3.0);
     tje_ui_text_center(ren, 640, py + 22, "PAUSED", 4.0f,
@@ -252,8 +256,8 @@ TjeOverlayAction tje_overlay_frame(TjeOverlay *ov, SDL_Renderer *ren,
     tje_ui_rect(ren, px + 24, py + 116, pw - 48, 2, (SDL_Color){ 88, 68, 146, 255 });
 
     static const char *labels[O_COUNT] = {
-        "RESUME GAME", "PIXEL SCALING", "WIDESCREEN (IN-GAME)", "INTEGER SCALING",
-        "VSYNC", "FULLSCREEN", "CONTROLS...", "VOLUME", "SAVE STATE",
+        "RESUME GAME", "PIXEL SCALING", "WIDESCREEN (IN-GAME)", "SIDE-BY-SIDE SPLIT-SCREEN",
+        "INTEGER SCALING", "VSYNC", "FULLSCREEN", "CONTROLS...", "VOLUME", "SAVE STATE",
         "LOAD STATE", "SAVE SCREENSHOT", "RETURN TO LAUNCHER", "QUIT APPLICATION"
     };
     for (int i = 0; i < O_COUNT; ++i) {
@@ -269,10 +273,11 @@ TjeOverlayAction tje_overlay_frame(TjeOverlay *ov, SDL_Renderer *ren,
             tje_ui_text_center(ren, 810, r.y + 9, tje_scale_mode_name((TjeScaleMode)cfg->scale_mode),
                                1.6f, f ? O_YELLOW : O_TEXT, true);
             tje_ui_text_right(ren, 950, r.y + 9, ">", 2.0f, f ? O_YELLOW : O_DIM, false);
-        } else if (i == O_WIDE || i == O_INTEGER || i == O_VSYNC || i == O_FULLSCREEN) {
+        } else if (i == O_WIDE || i == O_SIDE || i == O_INTEGER || i == O_VSYNC || i == O_FULLSCREEN) {
             bool on = (i == O_WIDE) ? cfg->widescreen :
-                      (i == O_INTEGER ? cfg->integer_scale :
-                       (i == O_VSYNC ? cfg->vsync : cfg->fullscreen));
+                      (i == O_SIDE ? cfg->side_by_side_split :
+                       (i == O_INTEGER ? cfg->integer_scale :
+                        (i == O_VSYNC ? cfg->vsync : cfg->fullscreen)));
             tje_ui_text(ren, 716, r.y + 9, "<", 2.0f, f ? O_YELLOW : O_DIM, false);
             tje_ui_text_center(ren, 810, r.y + 9, on ? "ON" : "OFF", 2.0f,
                                on ? O_GREEN : O_MUTED, true);

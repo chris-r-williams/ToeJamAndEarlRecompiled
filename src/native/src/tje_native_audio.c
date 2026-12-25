@@ -700,10 +700,11 @@ void tje_audio_psg_effect(uint8_t id)
     psg_prog_acc = 0.0;
     psg_prog_wait = 0.0;
     psg_prog_active = (psg_prog_len > 0 || psg_stuck_active);
-    /* Execute any immediate (zero-delay) writes at dispatch time. */
-    if (psg_prog_active) {
-        /* first event has no wait; start on next tick with zero accumulated time */
-    }
+    /* Execute zero-delay writes at dispatch time, matching the Z80 servicing
+     * the mailbox immediately. PSG_SILENCE finishes here and clears active
+     * instead of blocking a same-frame music percussion PCM request. */
+    if (psg_prog_active)
+        psg_prog_tick(0.0);
 }
 
 void tje_audio_pcm_start(const void *pcm_header, uint8_t command)

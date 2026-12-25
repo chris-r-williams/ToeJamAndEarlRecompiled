@@ -30,6 +30,7 @@ struct TjeCore {
     uint16_t pad[2];
     bool ws_requested;
     bool display_widescreen;
+    bool display_side_by_side;
 
     double fps;
     int sample_rate;
@@ -283,6 +284,7 @@ TjeCore *tje_core_create(const char *core_path, const char *system_dir,
     }
     ctx->volume = 0.8f;
     ctx->display_widescreen = true;
+    ctx->display_side_by_side = false;
     ctx->fps = 59.922751;
     ctx->sample_rate = AUDIO_FREQ;
     ctx->req_fd = ctx->resp_fd = ctx->shm_fd = -1;
@@ -375,6 +377,7 @@ bool tje_core_load_rom(TjeCore *ctx, const char *rom_path,
     req.type = TJE_CORE_CMD_LOAD;
     req.revision = (info.rev_index == 0) ? 0 : 1;
     req.display_widescreen = ctx->display_widescreen ? 1 : 0;
+    req.display_side_by_side = ctx->display_side_by_side ? 1 : 0;
     snprintf(req.rom_path, sizeof(req.rom_path), "%s", rom_path);
     if (!ipc_exchange(ctx, &req, &resp, err, errlen))
         return false;
@@ -436,6 +439,7 @@ static void core_run_frame_mode(TjeCore *ctx, bool replay)
     req.pad1 = retro_to_game_mask(ctx->pad[1]);
     req.widescreen = ctx->ws_requested ? 1 : 0;
     req.display_widescreen = ctx->display_widescreen ? 1 : 0;
+    req.display_side_by_side = ctx->display_side_by_side ? 1 : 0;
     req.replay = replay ? 1 : 0;
     if (!ipc_exchange(ctx, &req, &resp, NULL, 0) || !resp.ok)
         return;
@@ -640,6 +644,13 @@ void tje_core_set_display_widescreen(TjeCore *ctx, bool enabled)
     if (!ctx)
         return;
     ctx->display_widescreen = enabled;
+}
+
+void tje_core_set_display_side_by_side(TjeCore *ctx, bool enabled)
+{
+    if (!ctx)
+        return;
+    ctx->display_side_by_side = enabled;
 }
 
 static bool core_snapshot_request(TjeCore *ctx, uint32_t cmd, uint32_t slot,

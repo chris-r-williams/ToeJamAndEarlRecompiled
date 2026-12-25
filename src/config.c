@@ -47,6 +47,7 @@ void tje_config_defaults(TjeConfig *cfg)
     memset(cfg, 0, sizeof(*cfg));
     cfg->scale_mode = TJE_SCALE_NEAREST;
     cfg->widescreen = true;
+    cfg->side_by_side_split = false;
     cfg->integer_scale = false;
     cfg->vsync = true;
     cfg->fullscreen = false;
@@ -99,6 +100,7 @@ void tje_config_load(TjeConfig *cfg, const char *path)
             if (v >= 0 && v < TJE_SCALE_COUNT) cfg->scale_mode = v;
         }
         else if (!strcmp(key, "widescreen")) cfg->widescreen = atoi(val) != 0;
+        else if (!strcmp(key, "side_by_side_split")) cfg->side_by_side_split = atoi(val) != 0;
         else if (!strcmp(key, "integer_scale")) cfg->integer_scale = atoi(val) != 0;
         else if (!strcmp(key, "vsync")) cfg->vsync = atoi(val) != 0;
         else if (!strcmp(key, "fullscreen")) cfg->fullscreen = atoi(val) != 0;
@@ -210,6 +212,7 @@ bool tje_config_save(const TjeConfig *cfg, const char *path)
     fprintf(f, "browse_dir=%s\n", cfg->browse_dir);
     fprintf(f, "scale_mode=%d\n", cfg->scale_mode);
     fprintf(f, "widescreen=%d\n", cfg->widescreen ? 1 : 0);
+    fprintf(f, "side_by_side_split=%d\n", cfg->side_by_side_split ? 1 : 0);
     fprintf(f, "integer_scale=%d\n", cfg->integer_scale ? 1 : 0);
     fprintf(f, "vsync=%d\n", cfg->vsync ? 1 : 0);
     fprintf(f, "fullscreen=%d\n", cfg->fullscreen ? 1 : 0);

@@ -5,6 +5,7 @@
 CC ?= gcc
 BUILD_DIR := build
 OBJ_DIR := $(BUILD_DIR)/obj
+DECOMP_DIR ?= ../toejam-earl-decomp
 BIN := $(BUILD_DIR)/tje_recompiled
 LIB32_DIR := $(BUILD_DIR)/lib32
 LIB64_DIR := $(BUILD_DIR)/lib64
@@ -134,7 +135,7 @@ $(OBJ_DIR):
 	mkdir -p $@
 
 gen-meta:
-	python3 tools/gen_native_meta.py --decomp src/decompile/decomp --out src/native/generated
+	python3 tools/gen_native_meta.py --decomp "$(DECOMP_DIR)" --out src/native/generated
 
 windows:
 	tools/build_win32.sh

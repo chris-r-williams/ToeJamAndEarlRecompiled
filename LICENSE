@@ -21,4 +21,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Note: bundled third-party components (SDL3, ymfm, and the public-domain
-font8x8) remain under their own licenses. See docs/THIRD_PARTY.md for details.
+font8x8) remain under their own licenses. The decompiled game source under
+src/native/game/ (and generated metadata derived from it) comes from
+https://github.com/mooki000/toejam-earl-decomp (snapshot commit
+57fc83fc54781af8e992bbc3b32afe788c1dbd01) and is not claimed as original
+work under this MIT license; that upstream snapshot had no explicit license
+file. See docs/THIRD_PARTY.md for details.

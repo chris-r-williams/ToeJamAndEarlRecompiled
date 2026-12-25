@@ -22,7 +22,7 @@ __pycache__/
 *.manifest.txt
 assets/assets_*.pak
 assets/assets_*.manifest.txt
-# Decomp helper ROM imports (src/decompile/decomp/tools/rom.py)
+# Decomp helper ROM imports from an external decomp checkout
 orig/
 
 # Retail ROM dumps (REV 00 / REV 02)

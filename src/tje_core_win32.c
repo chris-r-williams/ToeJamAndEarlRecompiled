@@ -19,6 +19,7 @@ struct TjeCore {
     uint16_t pad[2];
     bool ws_requested;
     bool display_widescreen;
+    bool display_side_by_side;
 
     uint16_t *frame_buf;
     int frame_w;
@@ -103,6 +104,7 @@ TjeCore *tje_core_create(const char *core_path, const char *system_dir,
     }
     ctx->volume = 0.8f;
     ctx->display_widescreen = true;
+    ctx->display_side_by_side = false;
     ctx->fps = 59.922751;
     ctx->sample_rate = AUDIO_FREQ;
     ctx->ring_mutex = SDL_CreateMutex();
@@ -451,6 +453,13 @@ void tje_core_set_display_widescreen(TjeCore *ctx, bool enabled)
     if (!ctx) return;
     ctx->display_widescreen = enabled;
     tje_native_set_display_widescreen(enabled ? 1 : 0);
+}
+
+void tje_core_set_display_side_by_side(TjeCore *ctx, bool enabled)
+{
+    if (!ctx) return;
+    ctx->display_side_by_side = enabled;
+    tje_native_set_display_side_by_side(enabled ? 1 : 0);
 }
 
 bool tje_core_window_fullscreen(const TjeCore *ctx)

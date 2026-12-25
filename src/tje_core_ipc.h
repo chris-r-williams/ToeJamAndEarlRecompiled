@@ -34,6 +34,7 @@ typedef struct TjeCoreRequest {
     uint32_t pad1;
     int32_t widescreen;
     int32_t display_widescreen;
+    int32_t display_side_by_side;
     int32_t revision;           /* 0 = REV 00, 1 = REV 02 */
     int32_t snapshot_slot;      /* rollback snapshot ring slot */
     int32_t replay;             /* FRAME: run silently for rollback replay */

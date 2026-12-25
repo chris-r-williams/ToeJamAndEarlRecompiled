@@ -34,23 +34,32 @@ vendored.
 
 Location: `src/native/game/`
 
-The decompiled C sources and headers are taken from the matching decompilation workspace copy
-at `src/decompile/decomp`. They contain only code and layout declarations for the game's
-functions, structures, RAM symbols and ROM symbol interfaces; no graphics, maps, music, text, or
-other game assets are embedded. The REV 02 code is the primary model; assembly routines under
+The decompiled C sources and headers used by the build are copied from the public matching
+decompilation **[mooki000/toejam-earl-decomp](https://github.com/mooki000/toejam-earl-decomp)**
+by mschienbein (snapshot commit `57fc83fc54781af8e992bbc3b32afe788c1dbd01`). Only the files
+needed by this port are retained; the upstream decompilation workspace itself is not bundled.
+That upstream project credits [bstreiff/tje-disasm](https://github.com/bstreiff/tje-disasm) and
+[RyanFaeScotland's ToeJam & Earl disassembly](https://bitbucket.org/RyanFaeScotland/toejamandearldisassembly)
+for prior disassembly work. No explicit license file was present in the upstream snapshot when
+checked; the MIT license in this repository covers the original native port/frontend work and
+does not relicense the decompiled game source.
+
+The decompiled sources contain only code and layout declarations for the game's functions,
+structures, RAM symbols and ROM symbol interfaces; no graphics, maps, music, text, or other game
+assets are embedded. The REV 02 code is the primary model; assembly routines under
 `src/native/game/src/asm/` and `src/native/game/src/z80/` are kept as documentation for the
 native C ports in `src/native/src/tje_native_asm.c`, `tje_native_sound.c` and
-`tje_native_audio.c`. The bundled `src/decompile` copy contains the decompilation
-source, metadata and assembly reference; generated build output/work caches and tool-port
-binaries are intentionally not included.
+`tje_native_audio.c`. Generated build output/work caches and tool-port binaries are
+intentionally not included.
 
 ## Generated metadata
 
-`tools/gen_decomp_tables.py` and `tools/gen_native_meta.py` read metadata from the bundled
-`src/decompile` workspace (`decomp/config/{rev00,rev02}`). Only addresses, sizes, layout
-descriptors, unit names, pointers-to-symbol mappings and symbol offsets are emitted into
-`src/generated/` and `src/native/generated/`. Game assets are always read from the user's ROM at
-runtime.
+`tools/gen_decomp_tables.py` and `tools/gen_native_meta.py` read metadata from an external
+checkout of `mooki000/toejam-earl-decomp` (`config/{rev00,rev02}`), passed with `--decomp` or
+`DECOMP_DIR=...` / `TJE_DECOMP_DIR=...`. Only addresses, sizes, layout descriptors, unit names,
+pointers-to-symbol mappings and symbol offsets are emitted into `src/generated/` and
+`src/native/generated/`; the generated files are checked in so normal builds do not require the
+upstream checkout. Game assets are always read from the user's ROM at runtime.
 
 ## 32-bit i686 SDK / runtime bundle
 

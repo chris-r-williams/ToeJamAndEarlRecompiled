@@ -180,6 +180,66 @@ def patch_common(rel: str, src: str) -> str:
             raise RuntimeError("main loop wait pattern not found")
         src = src.replace(old, new, 1)
 
+    if rel == "src/camera/split_screen_wipe.c":
+        old = ("    WaitForNextVBlank(1);\n"
+               "    LinkPlayerSpritesForSplitWipe();\n")
+        new = ("    WaitForNextVBlank(1);\n"
+               "    if (tje_hw_side_by_side_split()) {\n"
+               "        short side_steps;\n"
+               "        LinkPlayerSpritesForSplitWipe();\n"
+               "        side_steps = (short)((tje_hw_split_view_width() + 7) / 8);\n"
+               "        for (step = 0; step < side_steps; ++step) {\n"
+               "            TjeSetSideSplitWipeInset((int)(step + 1) * 8);\n"
+               "            WaitForNextVBlank(1);\n"
+               "        }\n"
+               "        TjeSetSideSplitWipeInset(0);\n"
+               "        SelectSpriteChainStart(1);\n"
+               "        tje_hw_vdp_ctrl_word(0x9200);\n"
+               "        return;\n"
+               "    }\n"
+               "    LinkPlayerSpritesForSplitWipe();\n")
+        if old not in src:
+            raise RuntimeError("split wipe entry pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/camera/split_views.c":
+        old = ("    primary_target_x = (long)(gCamera1PendingX + 160);\n"
+               "    primary_target_x *= 64;\n"
+               "    primary_target_y = (long)((gCamera1PendingY + 56) +\n"
+               "        gPlayerInfo[PLAYER_TOEJAM].height_pixels / 2 + gPlayerInfo[PLAYER_TOEJAM].height / 2);\n"
+               "    primary_target_y *= 64;\n"
+               "    secondary_target_x = (long)(gCamera1PendingX + 160);\n"
+               "    secondary_target_x *= 64;\n"
+               "    secondary_target_y = (long)((gCamera1PendingY + 168) +\n"
+               "        gPlayerInfo[PLAYER_EARL].height_pixels / 2 + gPlayerInfo[PLAYER_EARL].height / 2);\n"
+               "    secondary_target_y *= 64;\n")
+        new = ("    if (tje_hw_side_by_side_split()) {\n"
+               "        primary_target_x = (long)(gCamera1PendingX + tje_hw_split_transition_center_x(PLAYER_TOEJAM));\n"
+               "        primary_target_x *= 64;\n"
+               "        primary_target_y = (long)((gCamera1PendingY + 112) +\n"
+               "            gPlayerInfo[PLAYER_TOEJAM].height_pixels / 2 + gPlayerInfo[PLAYER_TOEJAM].height / 2);\n"
+               "        primary_target_y *= 64;\n"
+               "        secondary_target_x = (long)(gCamera1PendingX + tje_hw_split_transition_center_x(PLAYER_EARL));\n"
+               "        secondary_target_x *= 64;\n"
+               "        secondary_target_y = (long)((gCamera1PendingY + 112) +\n"
+               "            gPlayerInfo[PLAYER_EARL].height_pixels / 2 + gPlayerInfo[PLAYER_EARL].height / 2);\n"
+               "        secondary_target_y *= 64;\n"
+               "    } else {\n"
+               "        primary_target_x = (long)(gCamera1PendingX + 160);\n"
+               "        primary_target_x *= 64;\n"
+               "        primary_target_y = (long)((gCamera1PendingY + 56) +\n"
+               "            gPlayerInfo[PLAYER_TOEJAM].height_pixels / 2 + gPlayerInfo[PLAYER_TOEJAM].height / 2);\n"
+               "        primary_target_y *= 64;\n"
+               "        secondary_target_x = (long)(gCamera1PendingX + 160);\n"
+               "        secondary_target_x *= 64;\n"
+               "        secondary_target_y = (long)((gCamera1PendingY + 168) +\n"
+               "            gPlayerInfo[PLAYER_EARL].height_pixels / 2 + gPlayerInfo[PLAYER_EARL].height / 2);\n"
+               "        secondary_target_y *= 64;\n"
+               "    }\n")
+        if old not in src:
+            raise RuntimeError("split view target pattern not found")
+        src = src.replace(old, new, 1)
+
     if rel == "src/ui/inventory.c":
         old = "    while (gInventoryRedrawPhase) {\n        if (!gPlayerInventoryOpen[player_number] && gInventoryRedrawPhase <= INVENTORY_REDRAW_STATS)"
         new = "    while (gInventoryRedrawPhase) {\n        tje_native_wait_frame();\n        if (!gPlayerInventoryOpen[player_number] && gInventoryRedrawPhase <= INVENTORY_REDRAW_STATS)"
@@ -283,12 +343,25 @@ def patch_common(rel: str, src: str) -> str:
         if old not in src:
             raise RuntimeError("widescreen entity visibility bounds not found")
         src = src.replace(old, new, 1)
+        old = ("    if (entity->width + relative_x + extra_x >= 0 &&\n"
+               "        viewport_width + extra_x >= relative_x - entity->width &&\n"
+               "        relative_y + 10 > 0 &&")
+        new = ("    if (gSplitScreenEnabled && tje_hw_side_by_side_split()) {\n"
+               "        relative_y += 56;\n"
+               "        viewport_height = 224;\n"
+               "    }\n"
+               "    if (entity->width + relative_x + extra_x >= 0 &&\n"
+               "        viewport_width + extra_x >= relative_x - entity->width &&\n"
+               "        relative_y + 10 > 0 &&")
+        if old not in src:
+            raise RuntimeError("side-by-side entity visibility setup not found")
+        src = src.replace(old, new, 1)
 
     if rel == "src/presents/item_updates.c":
         old = ("    short item_number, first_x, first_y, second_x, second_y;\n"
                "    struct level_item *item;\n\n"
                "    for (item_number = 0; item_number < count; ++item_number) {")
-        new = ("    short item_number, first_x, first_y, second_x, second_y, extra_x;\n"
+        new = ("    short item_number, first_x, first_y, second_x, second_y, extra_x, side_y;\n"
                "    struct level_item *item;\n\n"
                "    extra_x = tje_hw_widescreen_active() ? 56 : 0;\n"
                "    for (item_number = 0; item_number < count; ++item_number) {")
@@ -313,13 +386,39 @@ def patch_common(rel: str, src: str) -> str:
         if old not in src:
             raise RuntimeError("widescreen item visibility secondary bounds not found")
         src = src.replace(old, new, 1)
+        old = ("        second_y = item->y - gCamera2PendingY;\n"
+               "        if (item->kind != ITEM_UNUSED &&\n")
+        new = ("        second_y = item->y - gCamera2PendingY;\n"
+               "        side_y = (gSplitScreenEnabled && tje_hw_side_by_side_split()) ? 56 : 0;\n"
+               "        if (item->kind != ITEM_UNUSED &&\n")
+        if old not in src:
+            raise RuntimeError("side-by-side item visibility setup not found")
+        src = src.replace(old, new, 1)
+        old = ("              first_x + 20 + extra_x > 0 && first_x < 340 + extra_x && first_y + 20 > 0 &&\n"
+               "              ((item->kind < ITEM_LARGE_BASE && first_y < 244) ||\n"
+               "               (item->kind >= ITEM_LARGE_BASE && first_y < 288))) ||")
+        new = ("              first_x + 20 + extra_x > 0 && first_x < 340 + extra_x && first_y + side_y + 20 > 0 &&\n"
+               "              ((item->kind < ITEM_LARGE_BASE && first_y + side_y < 244) ||\n"
+               "               (item->kind >= ITEM_LARGE_BASE && first_y + side_y < 288))) ||")
+        if old not in src:
+            raise RuntimeError("side-by-side item visibility primary bounds not found")
+        src = src.replace(old, new, 1)
+        old = ("              second_x + 20 + extra_x > 0 && second_x < 340 + extra_x && second_y + 20 > 0 &&\n"
+               "              ((item->kind < ITEM_LARGE_BASE && second_y < 132) ||\n"
+               "               (item->kind >= ITEM_LARGE_BASE && second_y < 176))))) {")
+        new = ("              second_x + 20 + extra_x > 0 && second_x < 340 + extra_x && second_y + side_y + 20 > 0 &&\n"
+               "              ((item->kind < ITEM_LARGE_BASE && second_y + side_y < (side_y ? 244 : 132)) ||\n"
+               "               (item->kind >= ITEM_LARGE_BASE && second_y + side_y < (side_y ? 288 : 176)))))) {")
+        if old not in src:
+            raise RuntimeError("side-by-side item visibility secondary bounds not found")
+        src = src.replace(old, new, 1)
 
     if rel == "src/presents/telephone.c":
         old = ("    short player_number, screen_x, screen_y;\n"
                "    short earl_screen_x, earl_screen_y;\n\n"
                "    telephone = &gTelephoneStates[telephone_number];")
         new = ("    short player_number, screen_x, screen_y;\n"
-               "    short earl_screen_x, earl_screen_y, extra_x;\n\n"
+               "    short earl_screen_x, earl_screen_y, extra_x, side_y;\n\n"
                "    extra_x = tje_hw_widescreen_active() ? 56 : 0;\n"
                "    telephone = &gTelephoneStates[telephone_number];")
         if old not in src:
@@ -337,6 +436,22 @@ def patch_common(rel: str, src: str) -> str:
                "         earl_screen_y + 20 > 0 && earl_screen_y < 132)) {")
         if old not in src:
             raise RuntimeError("widescreen telephone visibility bounds not found")
+        src = src.replace(old, new, 1)
+        old = ("    earl_screen_y = telephone->y - gCamera2PendingY;\n"
+               "    if ((telephone->level == gPlayer1MapLevel && screen_x + 20 + extra_x > 0 &&\n"
+               "         screen_x < 340 + extra_x && screen_y + 20 > 0 && screen_y < 244) ||\n"
+               "        (telephone->level == gPlayer2MapLevel && gSplitScreenEnabled &&\n"
+               "         earl_screen_x + 20 + extra_x > 0 && earl_screen_x < 340 + extra_x &&\n"
+               "         earl_screen_y + 20 > 0 && earl_screen_y < 132)) {")
+        new = ("    earl_screen_y = telephone->y - gCamera2PendingY;\n"
+               "    side_y = (gSplitScreenEnabled && tje_hw_side_by_side_split()) ? 56 : 0;\n"
+               "    if ((telephone->level == gPlayer1MapLevel && screen_x + 20 + extra_x > 0 &&\n"
+               "         screen_x < 340 + extra_x && screen_y + side_y + 20 > 0 && screen_y + side_y < 244) ||\n"
+               "        (telephone->level == gPlayer2MapLevel && gSplitScreenEnabled &&\n"
+               "         earl_screen_x + 20 + extra_x > 0 && earl_screen_x < 340 + extra_x &&\n"
+               "         earl_screen_y + side_y + 20 > 0 && earl_screen_y + side_y < (side_y ? 244 : 132))) {")
+        if old not in src:
+            raise RuntimeError("side-by-side telephone visibility setup not found")
         src = src.replace(old, new, 1)
 
     if rel == "src/sprites/entity_sprite_rendering.c":

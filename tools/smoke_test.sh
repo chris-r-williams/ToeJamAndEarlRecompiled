@@ -16,6 +16,7 @@ export SDL_RENDER_DRIVER="${SDL_RENDER_DRIVER:-software}"
 
 SCHED=$(python3 -c "print(','.join(f'{x}-{x}:start' for x in range(560,700,15)))")
 GAMEPLAY_SCHED="${SCHED},800-900:right"
+SIDE_SCHED="${SCHED},800-1050:left"
 
 echo "[1/7] launcher render"
 "$BIN" --rom "$ROM" --launcher-shot "$TMP/launcher.bmp" 2>"$TMP/launcher.log"
@@ -48,7 +49,7 @@ grep -q "core_w=320 core_h=224" "$TMP/ship_43.log"
 grep -q "widescreen_render=0" "$TMP/ship_43.log"
 test -s "$TMP/ship_43.bmp"
 
-echo "[3/7] in-game widescreen renders 424x224 with pixel-art scaling"
+echo "[3/7] in-game widescreen and side-by-side split-screen render"
 "$BIN" --rom "$ROM" --frames 1001 --widescreen 1 --scale scale2x --input-script "$GAMEPLAY_SCHED" \
   --raw-screenshot "$TMP/game.bmp" --screenshot "$TMP/game_full.bmp" 2>"$TMP/game.log"
 grep -q "core_w=424 core_h=224" "$TMP/game.log"
@@ -56,6 +57,24 @@ grep -q "lvl=1/1" "$TMP/game.log"
 grep -q "widescreen_render=1" "$TMP/game.log"
 test -s "$TMP/game.bmp"
 test -s "$TMP/game_full.bmp"
+# Both split layouts must render, and the side-by-side option must change the
+# split-screen output in both widescreen (424x224) and 4:3 (320x224) modes.
+for SIDE_PAIR in "1:424" "0:320"; do
+  WIDE=${SIDE_PAIR%%:*}
+  EXPECT_W=${SIDE_PAIR##*:}
+  for SIDE in 0 1; do
+    "$BIN" --rom "$ROM" --frames 1300 --widescreen "$WIDE" --side-by-side "$SIDE" \
+      --input-script "$SIDE_SCHED" --raw-screenshot "$TMP/split_${WIDE}_${SIDE}.bmp" \
+      2>"$TMP/split_${WIDE}_${SIDE}.log"
+    grep -q "core_w=$EXPECT_W core_h=224" "$TMP/split_${WIDE}_${SIDE}.log"
+    grep -q "lvl=1/1" "$TMP/split_${WIDE}_${SIDE}.log"
+    test -s "$TMP/split_${WIDE}_${SIDE}.bmp"
+  done
+  if cmp -s "$TMP/split_${WIDE}_0.bmp" "$TMP/split_${WIDE}_1.bmp"; then
+    echo "side-by-side split render did not differ (widescreen=$WIDE)" >&2
+    exit 1
+  fi
+done
 
 echo "[4/7] filters render"
 # One startup schedule is enough to reach gameplay; test each filter.
@@ -75,7 +94,7 @@ if [ -n "${TJE_REV00_ROM:-}" ] && [ -f "${TJE_REV00_ROM:-}" ]; then
   test -s "$TMP/rev00.bmp"
 fi
 
-echo "[6/7] input-only rollback netplay (host + join) stays deterministic"
+echo "[6/7] input-only rollback netplay (host + join) and screen-layout handshake stay deterministic"
 ( "$BIN" --rom "$ROM" --netplay host --port "$PORT" --frames 1001 --widescreen 1 \
     --input-script "$GAMEPLAY_SCHED" --raw-screenshot "$TMP/host.bmp" 2>"$TMP/host.log" ) &
 sleep 0.5
@@ -88,12 +107,15 @@ grep -q "lvl=1/1" "$TMP/join.log"
 ! grep -q "LOST\|DESYNC" "$TMP/join.log"
 cmp -s "$TMP/host.bmp" "$TMP/join.bmp"
 test -s "$TMP/host.bmp"
-# Joiner adopts the host's screen ratio (widescreen 1 vs joiner 4:3).
-( "$BIN" --rom "$ROM" --netplay host --port "$((PORT + 1))" --frames 1001 --widescreen 1 \
-    --input-script "$GAMEPLAY_SCHED" --raw-screenshot "$TMP/host_ratio.bmp" 2>"$TMP/host_ratio.log" ) &
+# Joiner adopts the host's screen ratio and split layout (widescreen 1 +
+# side-by-side vs joiner 4:3 + top/bottom); the split output must match.
+( "$BIN" --rom "$ROM" --netplay host --port "$((PORT + 1))" --frames 1300 --widescreen 1 \
+    --side-by-side 1 --input-script "$SIDE_SCHED" \
+    --raw-screenshot "$TMP/host_ratio.bmp" 2>"$TMP/host_ratio.log" ) &
 sleep 0.5
-"$BIN" --rom "$ROM" --netplay join --connect 127.0.0.1 --port "$((PORT + 1))" --frames 1001 \
-  --widescreen 0 --input-script "$GAMEPLAY_SCHED" --raw-screenshot "$TMP/join_ratio.bmp" 2>"$TMP/join_ratio.log"
+"$BIN" --rom "$ROM" --netplay join --connect 127.0.0.1 --port "$((PORT + 1))" --frames 1300 \
+  --widescreen 0 --side-by-side 0 --input-script "$SIDE_SCHED" \
+  --raw-screenshot "$TMP/join_ratio.bmp" 2>"$TMP/join_ratio.log"
 wait
 grep -q "core_w=424 core_h=224" "$TMP/host_ratio.log"
 grep -q "core_w=424 core_h=224" "$TMP/join_ratio.log"
@@ -101,6 +123,10 @@ grep -q "widescreen_render=1" "$TMP/join_ratio.log"
 ! grep -q "LOST\|DESYNC" "$TMP/host_ratio.log"
 ! grep -q "LOST\|DESYNC" "$TMP/join_ratio.log"
 cmp -s "$TMP/host_ratio.bmp" "$TMP/join_ratio.bmp"
+if cmp -s "$TMP/host_ratio.bmp" "$TMP/split_1_0.bmp"; then
+  echo "netplay side-by-side layout did not take effect" >&2
+  exit 1
+fi
 
 echo "[7/7] controls screen renders in launcher and in-game overlay"
 TJE_TEST_CONTROLS=1 "$BIN" --rom "$ROM" --launcher-shot "$TMP/launcher_controls.bmp" \

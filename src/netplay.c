@@ -100,6 +100,8 @@ struct TjeNetplay {
     uint32_t predicted_frames;
     int host_widescreen;
     int session_widescreen;
+    int host_side_by_side;
+    int session_side_by_side;
 };
 
 static uint64_t now_ms(void)
@@ -193,7 +195,7 @@ static void send_hello_ack(TjeNetplay *n)
     uint8_t pkt[64];
     memset(pkt, 0, sizeof(pkt));
     send_header(n, pkt, PKT_HELLO_ACK);
-    pkt[6] = n->host_widescreen ? 1u : 0u;
+    pkt[6] = (n->host_widescreen ? 1u : 0u) | (n->host_side_by_side ? 2u : 0u);
     memcpy(pkt + 12, n->sha1, 40);
     send_raw(n, pkt, 52);
 }
@@ -352,6 +354,7 @@ static void handle_packet(TjeNetplay *n, const uint8_t *pkt, size_t len,
         n->peer = *from;
         n->has_peer = true;
         n->session_widescreen = (pkt[6] & 1u) ? 1 : 0;
+        n->session_side_by_side = (pkt[6] & 2u) ? 1 : 0;
         {
             char ipbuf[64];
             if (inet_ntop(AF_INET, &from->sin_addr, ipbuf, sizeof(ipbuf)))
@@ -432,7 +435,7 @@ void tje_net_destroy(TjeNetplay *n)
 
 bool tje_net_open(TjeNetplay *n, int mode, const char *ip, int port,
                   const char *sha1_hex, int host_widescreen,
-                  char *err, size_t errlen)
+                  int host_side_by_side, char *err, size_t errlen)
 {
     if (!n)
         return false;
@@ -466,6 +469,8 @@ bool tje_net_open(TjeNetplay *n, int mode, const char *ip, int port,
     n->mode = mode;
     n->host_widescreen = host_widescreen ? 1 : 0;
     n->session_widescreen = (mode == TJE_NET_HOST) ? n->host_widescreen : -1;
+    n->host_side_by_side = host_side_by_side ? 1 : 0;
+    n->session_side_by_side = (mode == TJE_NET_HOST) ? n->host_side_by_side : -1;
     n->session_id = 0;
     n->open_ms = now_ms();
     n->last_hello_ms = 0;
@@ -610,6 +615,10 @@ uint32_t tje_net_predicted_frames(const TjeNetplay *n)
 int tje_net_session_widescreen(const TjeNetplay *n)
 {
     return n ? n->session_widescreen : -1;
+}
+int tje_net_session_side_by_side(const TjeNetplay *n)
+{
+    return n ? n->session_side_by_side : -1;
 }
 double tje_net_rtt_ms(const TjeNetplay *n) { return n ? n->rtt_ms : 0.0; }
 uint32_t tje_net_local_frame(const TjeNetplay *n) { return n ? n->frame : 0; }

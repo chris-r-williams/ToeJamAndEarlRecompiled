@@ -9,7 +9,7 @@ Reads the matching decompilation metadata (rev00 and rev02) and emits:
 
 Usage:
   python3 tools/gen_decomp_tables.py \
-      --decomp src/decompile/decomp \
+      --decomp ../toejam-earl-decomp \
       --out src/generated/tje_decomp_data.h
 """
 from __future__ import annotations
@@ -57,7 +57,7 @@ def c_escape(s: str) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--decomp", default="src/decompile/decomp")
+    ap.add_argument("--decomp", default="../toejam-earl-decomp")
     ap.add_argument("--out", default="src/generated/tje_decomp_data.h")
     args = ap.parse_args()
     decomp = Path(args.decomp)

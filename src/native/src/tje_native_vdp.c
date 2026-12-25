@@ -6,12 +6,17 @@
 TjeVdp tje_vdp;
 static int g_scene_widescreen;
 static int g_display_widescreen;
+static int g_display_side_by_side;
+static int g_side_wipe_inset;
 
 /* Game globals used by the widescreen name-table filler. */
 extern short gCamera1CommittedX, gCamera1CommittedY;
 extern short gCamera2CommittedX, gCamera2CommittedY;
 extern char gSplitScreenEnabled;
 extern char gPlayerInventoryOpen[];
+extern char gVBlankGraphicsEnabled;
+extern unsigned char gPrimaryViewportUploadedLink;
+extern unsigned char gSecondaryViewportUploadedLink;
 extern unsigned short gCameraTileAttributes;
 extern char gPlayer1MapLevel, gPlayer2MapLevel;
 extern unsigned short gPlayer1LevelMap[26][19];
@@ -259,12 +264,15 @@ unsigned short tje_hw_vdp_data_read(void)
     uint16_t v = 0;
     uint32_t a = tje_vdp.addr;
     switch (tje_vdp.code & 0x0F) {
+    case 0x00: /* VRAM read */
     case 0x01:
         v = rd16(&tje_vdp.vram[a & 0xFFFE]);
         break;
+    case 0x08: /* CRAM read */
     case 0x03:
         v = rd16(&tje_vdp.cram[a & 0x7E]);
         break;
+    case 0x04: /* VSRAM read */
     case 0x05:
         v = rd16(&tje_vdp.vsram[a & 0x7E]);
         break;
@@ -432,6 +440,32 @@ void TjeVdpClearExtensions(void)
 void TjeSetSplitTransition(int phase)
 {
     tje_vdp.split_transition = phase;
+    if (phase == 1)
+        g_side_wipe_inset = 0;
+}
+
+void TjeSetSideSplitWipeInset(int inset)
+{
+    g_side_wipe_inset = inset > 0 ? inset : 0;
+}
+
+int tje_hw_side_by_side_split(void)
+{
+    return g_display_side_by_side;
+}
+
+int tje_hw_split_view_width(void)
+{
+    return tje_vdp.wide_active ? (TJE_WIDE_W / 2) : (TJE_SCREEN_W / 2);
+}
+
+int tje_hw_split_transition_center_x(int player)
+{
+    int wide = tje_vdp.wide_active;
+    int frame_w = wide ? TJE_WIDE_W : TJE_SCREEN_W;
+    int x_min = wide ? -TJE_WIDE_EXTRA : 0;
+    int center = player ? (frame_w - frame_w / 4) : (frame_w / 4);
+    return center + x_min;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -569,7 +603,17 @@ static inline uint8_t sprite_pattern_byte(uint32_t tile, uint32_t offset)
     return tje_vdp.vram[pat];
 }
 
-static void render_sprites_line(int line, int x_min, int x_max, int split_hud)
+static int side_hud_slot_owner(int idx)
+{
+    if (idx == 11 || idx == 12 || idx == 15 || idx == 16 || idx == 19 || idx == 21)
+        return 1;
+    if (idx == 13 || idx == 14 || idx == 17 || idx == 18 || idx == 20 || idx == 22)
+        return 2;
+    return 0;
+}
+
+static void render_sprites_line(int line, int x_min, int x_max, int split_hud,
+                                int side_view, int side_left, int side_right)
 {
     memset(line_spr, 0, sizeof(line_spr));
     memset(line_hud, 0, sizeof(line_hud));
@@ -586,25 +630,83 @@ static void render_sprites_line(int line, int x_min, int x_max, int split_hud)
         int ht = 1 + (sizeb & 3);
         int wt = 1 + ((sizeb >> 2) & 3);
         int rel = line + 128 - y;
-        if (rel >= 0 && rel < ht * 8) {
+        int skip = 0;
+        int x_override = -1;
+        if (idx >= 1 && idx <= 10 && g_display_side_by_side &&
+            (side_view || tje_vdp.split_transition >= 1)) {
+            skip = 1;
+        }
+        if (side_view) {
+            if (idx >= 1 && idx <= 10) {
+                skip = 1;
+            } else if (idx >= 11 && idx <= 22) {
+                int owner = side_hud_slot_owner(idx);
+                if (owner != side_view) {
+                    skip = 1;
+                } else {
+                    int yshift = (side_view == 2) ? -112 : 0;
+                    rel = line + 128 - y - yshift;
+                    switch (idx) {
+                    case 11:
+                    case 13:
+                        x_override = side_right - ((((int)(xword & 0x1FF) - 128) >= 288) ? 20 : 24);
+                        break;
+                    case 12:
+                    case 14:
+                        x_override = side_right - 28;
+                        break;
+                    case 15:
+                    case 17:
+                        x_override = side_left + 6;
+                        break;
+                    case 16:
+                    case 18:
+                        x_override = side_left + 38;
+                        break;
+                    case 19:
+                    case 20:
+                        x_override = side_left - 2;
+                        break;
+                    case 21:
+                    case 22:
+                        x_override = side_right - 46;
+                        break;
+                    default:
+                        break;
+                    }
+                }
+            } else if (idx >= 25) {
+                rel = line + 128 - y - ((side_view == 1) ? 56 : -56);
+            }
+        }
+        if (!skip && rel >= 0 && rel < ht * 8) {
             /* PC port: no Genesis 20-sprites-per-line / 320-pixel limits.
-             * Widescreen scenes place sprites right of the 9-bit hardware
-             * coordinate range (raw x >= 512): keep those as extended screen
-             * coordinates instead of wrapping them to the left edge. */
-            int signed_x = (int)(int16_t)xword;
-            int xpos = (tje_vdp.wide_active && signed_x >= 512)
-                           ? signed_x - 128
-                           : (int)(xword & 0x1FF) - 128;
+             * Widescreen gameplay also shows virtual coordinates outside the
+             * original 0..319 range. Entity sprites there can carry negative
+             * short X values (off the left) or X >= 512 (off the right); keep
+             * the full signed coordinate so the 9-bit hardware field cannot
+             * wrap an off-screen sprite onto the opposite edge while scrolling. */
+            int xpos;
+            if (tje_vdp.wide_active)
+                xpos = (int)(int16_t)xword - 128;
+            else
+                xpos = (int)(xword & 0x1FF) - 128;
             int wpx = wt * 8;
             /* The fixed player-chain sprites 1..10 are the 320px split-screen
-             * divider band. In widescreen split-screen mode repeat that band
-             * 320px left/right (a multiple of its 64px tile period) so it
-             * spans the full 424px output width without seams. */
+             * divider band. In widescreen top/bottom split mode repeat that
+             * band across the output width; side-by-side draws its own
+             * vertical divider and filters these slots above. */
             int divider_band = tje_vdp.wide_active &&
                                (gSplitScreenEnabled || tje_vdp.split_transition == 2) &&
                                idx >= 1 && idx <= 10;
             int first_draw_x = divider_band ? xpos - 320 : xpos;
             int last_draw_x = divider_band ? xpos + 320 : xpos;
+            if (x_override >= 0)
+                xpos = x_override;
+            if (!divider_band) {
+                first_draw_x = xpos;
+                last_draw_x = xpos;
+            }
             for (int draw_x = first_draw_x; draw_x <= last_draw_x; draw_x += 320) {
                 if (draw_x + wpx <= x_min || draw_x >= x_max)
                     continue;
@@ -622,7 +724,7 @@ static void render_sprites_line(int line, int x_min, int x_max, int split_hud)
                 /* HUD/status sprites live in fixed chain slots 11..22. When the
                  * frame is composited the modern way they are drawn after the
                  * playfield and HUD panel instead of in hardware link order. */
-                uint8_t *dst_line = (split_hud && idx >= 11 && idx <= 22) ? line_hud : line_spr;
+                uint8_t *dst_line = (split_hud && !side_view && idx >= 11 && idx <= 22) ? line_hud : line_spr;
                 for (int lx = 0; lx < wpx; ++lx) {
                     int sx = draw_x + lx;
                     int di = sx - x_min;
@@ -649,7 +751,18 @@ static void render_sprites_line(int line, int x_min, int x_max, int split_hud)
     }
 }
 
-static void render_scanline(int line, int x_min, int width, int wide, int hud_overlay)
+typedef struct {
+    int plane_a_base;
+    int override_scroll;
+    int scroll_x_a, scroll_y_a, scroll_x_b, scroll_y_b;
+    int side_view, side_left, side_right;
+    int dst_x;
+    int force_black;
+    int no_window;
+} RenderLineOpts;
+
+static void render_scanline(int line, int x_min, int width, int wide, int hud_overlay,
+                            const RenderLineOpts *opt)
 {
     const int ste = (tje_vdp.regs[12] & 0x08) != 0;
     const int h40 = (tje_vdp.regs[12] & 1) != 0;
@@ -660,6 +773,8 @@ static void render_scanline(int line, int x_min, int width, int wide, int hud_ov
     uint32_t col_mask = col_mask_table[tje_vdp.regs[16] & 3];
     uint32_t row_mask = row_mask_table[(tje_vdp.regs[16] >> 4) & 3];
     uint32_t ntab = (uint32_t)(tje_vdp.regs[2] << 10) & 0xE000u;
+    if (opt && opt->plane_a_base >= 0)
+        ntab = (uint32_t)opt->plane_a_base & 0xFFFFu;
     uint32_t ntbb = (uint32_t)(tje_vdp.regs[4] << 13) & 0xE000u;
     uint32_t ntwb = h40 ? ((uint32_t)(tje_vdp.regs[3] << 10) & 0xF000u)
                         : ((uint32_t)(tje_vdp.regs[3] << 10) & 0xF800u);
@@ -671,15 +786,23 @@ static void render_scanline(int line, int x_min, int width, int wide, int hud_ov
     int hsB = (int)(int16_t)rd16(&tje_vdp.vram[(hofs + 2) & 0xFFFF]);
     int vsA = (int)(int16_t)rd16(&tje_vdp.vsram[0]);
     int vsB = (int)(int16_t)rd16(&tje_vdp.vsram[2]);
+    if (opt && opt->override_scroll) {
+        hsA = opt->scroll_x_a;
+        hsB = opt->scroll_x_b;
+        vsA = opt->scroll_y_a;
+        vsB = opt->scroll_y_b;
+    }
     /* 2-cell vertical scroll mode (not used by this game, but supported). */
     int vertical_per_column = (tje_vdp.regs[11] & 0x04) != 0;
+    int no_window = opt ? opt->no_window : 0;
+    int dst_x = opt ? opt->dst_x : 0;
 
     int win_full, win_x0, win_x1;
     compute_window_clip(line, &win_full, &win_x0, &win_x1);
 
     if (!(tje_vdp.regs[1] & 0x40)) {
         /* Display disabled -> backdrop colour. */
-        uint16_t *dst = &tje_vdp.frame[(size_t)line * (size_t)tje_vdp.frame_w];
+        uint16_t *dst = &tje_vdp.frame[(size_t)line * (size_t)tje_vdp.frame_w + (size_t)dst_x];
         for (int x = 0; x < width; ++x) dst[x] = pixel_out[0x40];
         return;
     }
@@ -699,8 +822,9 @@ static void render_scanline(int line, int x_min, int width, int wide, int hud_ov
             plane_vsB = (int)(int16_t)rd16(&tje_vdp.vsram[(col * 4 + 2) & 0x7E]);
         }
         uint8_t pixA, pixB;
-        int bottom_window_filler = (tje_vdp.regs[18] & 0x80) && line >= 216;
-        int show_window = window_covers(line, sx, win_full, win_x0, win_x1) &&
+        int bottom_window_filler = !no_window && (tje_vdp.regs[18] & 0x80) && line >= 216;
+        int show_window = !no_window &&
+                          window_covers(line, sx, win_full, win_x0, win_x1) &&
                           (in_left || (ship_window_scene && wide));
         if (!hud_overlay && !bottom_window_filler && show_window) {
             uint32_t row = ((uint32_t)line >> 3);
@@ -735,12 +859,16 @@ static void render_scanline(int line, int x_min, int width, int wide, int hud_ov
     /* Widescreen split transition: after the wipe, the original game shows
      * both characters moving over a full-screen black window plane. Extend
      * that black background across the widescreen margins while keeping the
-     * sprites visible; the 4:3 path is untouched. */
-    if (wide && tje_vdp.split_transition == 2)
+     * sprites visible; the 4:3 path is untouched. Side-by-side uses the same
+     * black character-move phase in both aspect ratios. */
+    if ((opt && opt->force_black) || (wide && tje_vdp.split_transition == 2))
         memset(line_bg, 0, (size_t)width);
 
-    render_sprites_line(line, x_min, x_min + width, hud_overlay);
-    uint16_t *dst = &tje_vdp.frame[(size_t)line * (size_t)tje_vdp.frame_w];
+    render_sprites_line(line, x_min, x_min + width, hud_overlay,
+                        opt ? opt->side_view : 0,
+                        opt ? opt->side_left : 0,
+                        opt ? opt->side_right : 0);
+    uint16_t *dst = &tje_vdp.frame[(size_t)line * (size_t)tje_vdp.frame_w + (size_t)dst_x];
     for (int x = 0; x < width; ++x) {
         uint8_t bg = line_bg[x];
         uint8_t sb = line_spr[x];
@@ -810,6 +938,11 @@ void tje_native_set_display_widescreen(int enabled)
     g_display_widescreen = enabled ? 1 : 0;
 }
 
+void tje_native_set_display_side_by_side(int enabled)
+{
+    g_display_side_by_side = enabled ? 1 : 0;
+}
+
 int tje_hw_scene_widescreen_enabled(void)
 {
     return g_scene_widescreen != 0 && g_display_widescreen != 0;
@@ -835,12 +968,144 @@ int tje_native_elevator_ride_active(void)
     return gVBlankFunc == ElevatorRideVBlank;
 }
 
+static void ws_fill_plane(uint16_t vram_base, const unsigned short *map, int level,
+                          uint16_t cam_x, uint16_t cam_y, uint16_t attrs);
+
+static int side_gameplay_render_active(void)
+{
+    int lvl1 = (int)(signed char)gPlayer1MapLevel;
+    int lvl2 = (int)(signed char)gPlayer2MapLevel;
+    if (!g_display_side_by_side || !gSplitScreenEnabled)
+        return 0;
+    if (gVBlankFunc != 0 || g_scene_widescreen != 0 || !gVBlankGraphicsEnabled)
+        return 0;
+    if (tje_vdp_window_fullscreen())
+        return 0;
+    if (gPlayerInventoryOpen[0] || gPlayerInventoryOpen[1])
+        return 0;
+    if (lvl1 < 1 || lvl1 > 25 || lvl2 < 1 || lvl2 > 25)
+        return 0;
+    return 1;
+}
+
+static void side_fill_planes(void)
+{
+    int lvl1 = (int)(signed char)gPlayer1MapLevel;
+    int lvl2 = (int)(signed char)gPlayer2MapLevel;
+    if (lvl1 < 1 || lvl1 > 26) lvl1 = 1;
+    if (lvl2 < 1 || lvl2 > 26) lvl2 = 1;
+    ws_fill_plane(0xA000, &gPlayer1LevelMap[0][0], lvl1,
+                  (uint16_t)gCamera1CommittedX,
+                  (uint16_t)((int)gCamera1CommittedY - 56),
+                  gCameraTileAttributes);
+    ws_fill_plane(0xC000, &gPlayer2LevelMap[0][0], lvl2,
+                  (uint16_t)gCamera2CommittedX,
+                  (uint16_t)((int)gCamera2CommittedY - 56),
+                  gCameraTileAttributes);
+}
+
+static uint16_t divider_cram_rgb(int color)
+{
+    uint16_t raw = rd16(&tje_vdp.cram[((uint32_t)color & 15u) * 2u]);
+    uint32_t data9 = ((raw & 0xE00u) >> 3) | ((raw & 0xE0u) >> 2) | ((raw & 0x0Eu) >> 1);
+    return pixel_lut[1][data9];
+}
+
+/* Vertical divider: 8px wide, the original split divider band rotated a
+ * quarter turn so its tile pattern and alternating flips match the top/bottom
+ * bar in the selected palette. */
+static void draw_vertical_divider(int width)
+{
+    int x0 = width / 2 - 4;
+    uint16_t colors[16];
+    for (int c = 0; c < 16; ++c)
+        colors[c] = divider_cram_rgb(c);
+    for (int y = 0; y < TJE_SCREEN_H; ++y) {
+        uint16_t *dst = &tje_vdp.frame[(size_t)y * (size_t)tje_vdp.frame_w];
+        int seg = (y / 32) & 1;
+        int local_x = y & 31;
+        for (int bx = 0; bx < 8; ++bx) {
+            int x = x0 + bx;
+            if (x < 0 || x >= width)
+                continue;
+            int col = local_x >> 3;
+            int tx = local_x & 7;
+            int ty = 7 - bx;
+            if (seg) {
+                col = 3 - col;
+                tx = 7 - tx;
+                ty = 7 - ty;
+            }
+            uint8_t b = sprite_pattern_byte((uint32_t)(0x5a9 + col),
+                                            (uint32_t)((ty << 2) + (tx >> 1)));
+            int color = (tx & 1) ? (b & 0x0F) : (b >> 4);
+            if (color)
+                dst[x] = colors[color];
+        }
+    }
+}
+
+static void render_side_gameplay(int wide)
+{
+    int width = wide ? TJE_WIDE_W : TJE_SCREEN_W;
+    int half = width / 2;
+    int left = (TJE_SCREEN_W - half) / 2;
+    int right = left + half;
+    uint8_t *sat = tje_vdp.sat_shadow;
+    uint8_t saved23 = sat[23u * 8u + 3u];
+    uint8_t saved24 = sat[24u * 8u + 3u];
+    RenderLineOpts o;
+
+    sat[23u * 8u + 3u] = gPrimaryViewportUploadedLink;
+    sat[24u * 8u + 3u] = 127;
+    for (int row = 0; row < TJE_SCREEN_H; ++row) {
+        memset(&o, 0, sizeof(o));
+        o.plane_a_base = 0xA000;
+        o.override_scroll = 1;
+        o.scroll_x_a = -((int)gCamera1CommittedX);
+        o.scroll_y_a = ((int)gCamera1CommittedY) - 56;
+        o.scroll_x_b = o.scroll_x_a / 2;
+        o.scroll_y_b = o.scroll_y_a / 2;
+        o.side_view = 1;
+        o.side_left = left;
+        o.side_right = right;
+        o.dst_x = 0;
+        o.no_window = 1;
+        render_scanline(row, left, half, wide, 0, &o);
+    }
+
+    sat[23u * 8u + 3u] = 24;
+    sat[24u * 8u + 3u] = gSecondaryViewportUploadedLink;
+    for (int row = 0; row < TJE_SCREEN_H; ++row) {
+        memset(&o, 0, sizeof(o));
+        o.plane_a_base = 0xC000;
+        o.override_scroll = 1;
+        o.scroll_x_a = -((int)gCamera2CommittedX);
+        o.scroll_y_a = ((int)gCamera2CommittedY) - 56;
+        o.scroll_x_b = o.scroll_x_a / 2;
+        o.scroll_y_b = o.scroll_y_a / 2;
+        o.side_view = 2;
+        o.side_left = left;
+        o.side_right = right;
+        o.dst_x = half;
+        o.no_window = 1;
+        render_scanline(row, left, half, wide, 0, &o);
+    }
+    sat[23u * 8u + 3u] = saved23;
+    sat[24u * 8u + 3u] = saved24;
+    draw_vertical_divider(width);
+}
+
 void tje_vdp_render_frame(int widescreen)
 {
     int wide = widescreen ? 1 : 0;
     int width = wide ? TJE_WIDE_W : TJE_SCREEN_W;
     int x_min = wide ? -TJE_WIDE_EXTRA : 0;
     int scene_mode = tje_native_scene_widescreen();
+    int side_cfg = g_display_side_by_side != 0;
+    int side_wipe = side_cfg && tje_vdp.split_transition == 1;
+    int side_move = side_cfg && tje_vdp.split_transition == 2;
+    int side_gameplay = side_gameplay_render_active();
     if (wide && (scene_mode == 2 || scene_mode == 4 || scene_mode == 5 ||
                  scene_mode == 7 || scene_mode == 8))
         x_min = -TJE_WIDE_EXTRA + 4; /* tile-aligned 48px left / 56px right view */
@@ -848,22 +1113,30 @@ void tje_vdp_render_frame(int widescreen)
     tje_vdp.frame_w = width;
     tje_vdp.frame_h = TJE_SCREEN_H;
     if (wide) {
-        if (tje_vdp.split_transition == 1) {
-            /* Split-screen wipe: leave the full-width plane-A rows written by
-             * AnimateSplitScreenWipe intact instead of refilling the widescreen
-             * margins with terrain. */
+        if (tje_vdp.split_transition == 1 && !side_cfg) {
+            /* Top/bottom wipe: leave the full-width plane-A rows written by
+             * AnimateSplitScreenWipe intact instead of refilling margins. */
         } else if (scene_mode == 8) {
             /* Final level keeps its scrolling map terrain behind a fixed nested border. */
             tje_vdp_ws_update_vram();
         } else if (scene_mode) {
             /* Sega logo / intro / ending / ship / menu scenes own their full-width planes. */
+        } else if (side_gameplay || side_move) {
+            /* Side-by-side fills both full-height views itself. */
         } else if (tje_native_elevator_ride_active()) {
             ws_extend_elevator_plane();
         } else {
             tje_vdp_ws_update_vram();
         }
     }
+    if (side_gameplay)
+        side_fill_planes();
     build_pixel_out();
+
+    if (side_gameplay) {
+        render_side_gameplay(wide);
+        return;
+    }
 
     /* The 40-line bottom window is the status/HUD panel. For gameplay we
      * composite the playfield first and the HUD on top as a modern renderer
@@ -879,13 +1152,34 @@ void tje_vdp_render_frame(int widescreen)
         /* Split-screen still switches viewports at the HBlank boundary; normal
          * full-screen gameplay no longer mutates sprite/scroll state mid-frame. */
         int viewport_split = gSplitScreenEnabled || gPlayerInventoryOpen[0] || gPlayerInventoryOpen[1];
-    if (!hblank_done && viewport_split && tje_irq_enabled &&
+        if (!hblank_done && viewport_split && tje_irq_enabled &&
             (tje_vdp.regs[0] & 0x10) && line == hline) {
             hblank_done = 1;
             HandleHBlank();
         }
-        render_scanline(line, x_min, width, wide, hud_overlay);
+        RenderLineOpts opt;
+        const RenderLineOpts *op = NULL;
+        if (side_move) {
+            memset(&opt, 0, sizeof(opt));
+            opt.force_black = 1;
+            op = &opt;
+        }
+        render_scanline(line, x_min, width, wide, hud_overlay, op);
     }
+    if (side_wipe) {
+        int inset = g_side_wipe_inset;
+        if (inset > width / 2)
+            inset = width / 2;
+        if (inset > 0) {
+            for (int y = 0; y < TJE_SCREEN_H; ++y) {
+                uint16_t *dst = &tje_vdp.frame[(size_t)y * (size_t)tje_vdp.frame_w];
+                memset(dst, 0, (size_t)inset * sizeof(uint16_t));
+                memset(dst + width - inset, 0, (size_t)inset * sizeof(uint16_t));
+            }
+        }
+    }
+    if (side_move)
+        draw_vertical_divider(width);
     if (!hblank_done && tje_irq_enabled && (tje_vdp.regs[0] & 0x10) && hline == 0xFF) {
         /* no active-area line match */
     }
@@ -964,6 +1258,13 @@ static void ws_fill_plane(uint16_t vram_base, const unsigned short *map, int lev
             uint16_t tile = (map == 0 && level <= 0) ? attrs
                 : ws_compute_tile(map, level, world_col, world_row, attrs);
             uint32_t off = ((uint32_t)vram_base + (uint32_t)plane_row * 128u + (uint32_t)plane_col * 2u) & 0xFFFE;
+            /* Gameplay may clear a terrain tile's priority bit at runtime
+             * (for example around a player falling past hanging earth).
+             * Preserve that cleared priority while the computed tile still
+             * matches the tile actually in VRAM. */
+            uint16_t existing = rd16(&tje_vdp.vram[off]);
+            if ((existing & 0x7FFFu) == (tile & 0x7FFFu))
+                tile = (uint16_t)((tile & 0x7FFFu) | (existing & 0x8000u));
             wr16(&tje_vdp.vram[off], tile);
         }
     }

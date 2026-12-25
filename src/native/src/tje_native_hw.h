@@ -43,6 +43,11 @@ void TjeSetSplitTransition(int phase);
 
 /* True when the host is currently rendering the 424-pixel widescreen frame. */
 int tje_hw_widescreen_active(void);
+/* Side-by-side split-screen option and its virtual viewport geometry. */
+int tje_hw_side_by_side_split(void);
+int tje_hw_split_view_width(void);
+int tje_hw_split_transition_center_x(int player);
+void TjeSetSideSplitWipeInset(int inset);
 /* Select widescreen for scenes (0 off, 1 Sega logo, 2 intro, 3 title, 4 ship screens). */
 void tje_hw_set_scene_widescreen(int mode);
 int tje_hw_scene_widescreen_enabled(void);

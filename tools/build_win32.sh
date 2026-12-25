@@ -5,6 +5,9 @@
 # .sdk/i686-mingw (or MINGW_ROOT=... pointing at an unpacked copy of the same
 # layout). The result is build/windows/ToeJamAndEarlRecompiled.exe plus
 # build/ToeJamAndEarlRecompiled-win32.zip.
+# Set TJE_DECOMP_DIR to a checkout of mooki000/toejam-earl-decomp to
+# regenerate the Windows metadata; otherwise the checked-in generated
+# metadata under src/native/generated/win32 is used.
 set -euo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -53,7 +56,11 @@ OUT="$ROOT/build/windows"
 ZIP="$ROOT/build/ToeJamAndEarlRecompiled-win32.zip"
 rm -rf "$WIN_META" "$OBJ" "$OUT"
 mkdir -p "$WIN_META" "$OBJ/front" "$OBJ/core" "$OBJ/game" "$OBJ/ymfm" "$OUT"
-python3 tools/gen_native_meta.py --decomp src/decompile/decomp --out "$WIN_META" --target windows
+if [ -n "${TJE_DECOMP_DIR:-}" ]; then
+  python3 tools/gen_native_meta.py --decomp "$TJE_DECOMP_DIR" --out "$WIN_META" --target windows
+else
+  cp -a "$ROOT/src/native/generated/win32/." "$WIN_META/"
+fi
 
 FRONT_FLAGS=(-O2 -g -std=gnu11 -Wall -Wextra -Wno-unused-parameter
   -I"$MINGW/include" -I"$ROOT/src" -I"$ROOT/third_party/font8x8" -D_WIN32_WINNT=0x0601)

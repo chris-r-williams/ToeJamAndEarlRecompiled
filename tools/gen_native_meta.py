@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate native-port metadata from the matching decompilation config.
+"""Generate native-port metadata from an external mooki000/toejam-earl-decomp checkout.
 
 Outputs (under src/native/generated):
   - native_symbols.S : absolute linker symbols for work RAM (0xFF0000 page) and

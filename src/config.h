@@ -21,6 +21,7 @@ typedef struct TjeConfig {
     char rom_path[1024];
     int scale_mode;
     bool widescreen;
+    bool side_by_side_split;
     bool integer_scale;
     bool vsync;
     bool fullscreen;

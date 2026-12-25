@@ -84,8 +84,8 @@ structs so the 32-bit and 64-bit ABIs agree:
 
 - The frontend creates a `memfd` of `sizeof(TjeCoreShm)`, maps it shared, forks/execs the helper
   (passing the shm fd and two pipe fds), then uses synchronous request/response pipes.
-- Commands: `LOAD` (ROM path + revision), `UNLOAD`, `FRAME` (game pad masks, widescreen flags) and
-  `SHUTDOWN`.
+- Commands: `LOAD` (ROM path + revision), `UNLOAD`, `FRAME` (game pad masks, widescreen flags,
+  side-by-side display flag) and `SHUTDOWN`.
 - Shared memory carries the helper's RGB565 frame (up to 424×224), up to 4096 stereo audio frames,
   the 64 KiB work-RAM snapshot, a magic/version check, and status (frame size/valid, ram size,
   window-fullscreen, elevator-ride, scene-widescreen).
@@ -104,6 +104,9 @@ and writes transformed sources to `build/native/game/`. The transform:
 3. Routes raw tile-byte uploads and hardware-sprite DMA tables through byte-order-aware helpers.
 4. Applies small portability fixes for paths where the 68000 happened to read harmless memory
    instead of avoiding a NULL pointer (for example, unpositioned intro sprite parts).
+5. Injects the side-by-side split-screen hooks: vertical wipe steps in `split_screen_wipe.c`,
+   side-specific character-move targets in `split_views.c`, and full-height vertical visibility
+   adjustments in `entity_visibility.c`, `item_updates.c` and `telephone.c`.
 
 The unmodified decompiled C and headers are kept in the tree for reference and provenance; no ROM
 assets are present.
@@ -128,7 +131,8 @@ assets are present.
 
 ### ROM data conversion and relocation
 
-`tools/gen_native_meta.py` reads the sibling decomp workspace metadata and emits
+`tools/gen_native_meta.py` reads metadata from an external
+`mooki000/toejam-earl-decomp` checkout (`DECOMP_DIR=...`) and emits the checked-in
 `src/native/generated/native_meta.c/.h` plus `native_symbols.S`:
 
 - Typed data units (`values`, `palette`, `pointer_table`, `records`, `metasprite`,
@@ -188,8 +192,24 @@ game, but presents it with modern full-frame compositing rather than scanline in
 - **No mid-frame HBlank chain cut in single-screen gameplay**. The original HBlank handler
   terminated the primary sprite chain at line 182 to hide sprites under the HUD; the native
   renderer ignores that scanline-side-effect and relies on explicit HUD-over-sprite layering.
-  Split-screen mode still invokes the viewport switch at the split line to render its two
-  viewports.
+  The original top/bottom split-screen path still invokes the viewport switch at the split line
+  to render its two viewports; side-by-side renders both virtual views itself.
+- **Side-by-side split-screen option**: `side_by_side_split` (config, launcher and pause-overlay
+  toggles, `--side-by-side 0|1`, IPC/native display request, netplay handshake) defaults to off
+  so the original top/bottom layout remains the default. When enabled, gameplay renders each
+  player's camera into a full-height half-width viewport: 160×224 per half at 4:3 or 212×224 in
+  widescreen (the original 160px-wide virtual view centered on x=160; the two HUD layouts and
+  player/HUD sprite chains are filtered and repositioned into their halves, with playfield
+  sprites shifted ±56px vertically for the full-height view). The renderer fills both full-height
+  camera planes (the top/bottom viewport-selection logic is left intact for game logic), draws an
+  8px vertical divider centered on the screen from the original divider tile `0x5a9` palette-0
+  CRAM colors with alternating segment flips, and switches the split entering wipe to inward
+  left/right masking in 8px steps (`TjeSetSideSplitWipeInset`). The game-side hooks injected by
+  `tools/prepare_native_game.py` adapt `split_screen_wipe.c` steps to the vertical view width,
+  `split_views.c` target positions, and entity/item/telephone vertical culling to the full-height
+  shifted views. Side-by-side intentionally falls back to the original top/bottom renderer for
+  map, inventory/window overlays, elevator rides, non-gameplay scenes, cutscenes and the final
+  level (scene mode 8).
 - Top-screen inventory/present windows cover 320 pixels across the centered view; in widescreen
   the same 320-pixel panel is centered while terrain continues across both margins, and the
   split viewport switch at line 112 keeps menu sprites above and gameplay sprites below.
@@ -255,20 +275,25 @@ game, but presents it with modern full-frame compositing rather than scanline in
 - Sega logo widescreen path: the ship starts at x=384 (off the right edge of the 424px frame)
   and runs to x=-84 (past the left edge) instead of the 4:3 280..-50 path; the upward jump over
   the logo keeps its original relative position, so the ship travels further before jumping.
-- Split-screen widescreen transition: `EnterSplitScreen` signals the native renderer through
-  `TjeSetSplitTransition` for the wipe and character-move phases. During the wipe the widescreen
-  terrain refill is suspended so the original full-width plane-A black rows close from top and
-  bottom across all 424 pixels; during the character-move phase the renderer forces the
-  background black across the full width while sprites move. The fixed player-chain divider
+- Top/bottom split-screen widescreen transition: `EnterSplitScreen` signals the native renderer
+  through `TjeSetSplitTransition` for the wipe and character-move phases. During the wipe the
+  widescreen terrain refill is suspended so the original full-width plane-A black rows close
+  from top and bottom across all 424 pixels; during the character-move phase the renderer forces
+  the background black across the full width while sprites move. The fixed player-chain divider
   sprites restore the thin purple/orange band between the two views (including during the
   full-black character-move phase); in widescreen that 320px periodic band is repeated across
-  both margins so it spans the full 424px width. The original
-  4:3 path is unchanged.
+  both margins so it spans the full 424px width. The original 4:3 path is unchanged. With
+  `side_by_side_split` enabled, the same `EnterSplitScreen` calls drive the side-by-side renderer:
+  the wipe masks the full-height image inward from both outer edges in 8px vertical steps and the
+  character-move phase uses a black background, side-specific target positions and the vertical
+  divider.
 - Widescreen-aware culling: while widescreen is active, entity/sprite visibility, level-item
   (present) allocation and telephone creation extend their horizontal visibility bounds by the
   52-pixel extra margin on each side (`tje_hw_widescreen_active()`), so sprites remain allocated
   and render until they actually leave the 424-pixel frame. In 4:3 mode the original bounds are
-  retained.
+  retained. In side-by-side split-screen the same visibility paths shift their vertical bounds
+  to the full-height viewport (camera Y minus 56, with the full 224-line view height) instead of
+  the original 112-line half view.
 
 ## Frame timing / cooperative VBlank
 
@@ -329,8 +354,8 @@ No Z80 interpreter, sound-driver ROM, or game-logic emulator is executed.
 
 - `src/main.c`: SDL window/renderer (including the embedded medium `T&E` window icon from `src/tje_icon_data.h`, generated by
   `tools/make_icons.py` (small `TE`, medium `T&E`, large `TJ&E` artwork per size)), `LAUNCHER -> LOBBY -> GAME`
-  state machine, CLI, input scripts, widescreen gating, netplay ratio adoption, disabled
-  netplay overlay / double-Esc leave, test hooks.
+  state machine, CLI, input scripts, widescreen gating, netplay ratio and split-layout
+  adoption, disabled netplay overlay / double-Esc leave, test hooks.
 - `src/ui.c`, `src/launcher.c`, `src/overlay.c`, `src/controls.c`: procedural UI, ROM browser,
   launcher options, in-game pause/settings overlay, and the shared controls viewer/rebinder
   modal opened from either the launcher or the overlay. The controls screen shows 24 bindings
@@ -347,8 +372,9 @@ No Z80 interpreter, sound-driver ROM, or game-logic emulator is executed.
   a separable intermediate-resolution bilinear path), avoiding SDL's slow per-pixel scaled
   texture path in fullscreen software rendering. Fullscreen effect surfaces use integer 2x/4x/8x
   steps at 1080p/1440p/4K.
-- `src/netplay.c`: UDP handshake, rollback input history/prediction, redundant input bundles,
-  rollback detection and timeout reporting.
+- `src/netplay.c`: UDP handshake (negotiating the host's widescreen and side-by-side split
+  layout), rollback input history/prediction, redundant input bundles, rollback detection and
+  timeout reporting.
 - `src/tje_core.c`: 64-bit IPC core wrapper: spawns/shuts down `tje_core32`, sends load/frame/
   unload/snapshot/state requests, reads shared frames/audio/RAM/status, keeps the SDL audio ring,
   converts retro pad masks and answers core queries.
@@ -367,8 +393,10 @@ No Z80 interpreter, sound-driver ROM, or game-logic emulator is executed.
 Packet header (12 bytes): magic `TJEN`, version 2, type, flags, big-endian session id.
 
 - `HELLO` / `HELLO_ACK` (52 bytes): 40-byte ROM SHA-1 hex string; mismatch -> `REJECT`.
-  `HELLO_ACK` sets header byte 6 bit 0 to the host's widescreen ratio; the joiner applies it to
-  its local config in `begin_play_state` before the session's first frame.
+  `HELLO_ACK` sets header byte 6 bit 0 to the host's widescreen ratio and bit 1 to the host's
+  side-by-side split-screen setting; the joiner applies both to its local config in
+  `begin_play_state` before the session's first frame (saving the adopted settings), so display
+  layout never diverges during split-screen transitions.
 - `INPUT` (152 bytes): base frame, count (1..64), 64 16-bit local controller masks for frames
   `base..base+count-1`, and a ping timestamp at offset 148. Every new local frame records its
   input and sends the last 64 frames, so dropped packets recover from redundancy.

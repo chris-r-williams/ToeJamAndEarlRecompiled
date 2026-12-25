@@ -144,6 +144,7 @@ static void cmd_load(const TjeCoreRequest *req, TjeCoreResponse *resp)
     }
     free(rom);
     tje_native_set_display_widescreen(req->display_widescreen ? 1 : 0);
+    tje_native_set_display_side_by_side(req->display_side_by_side ? 1 : 0);
     shm->loaded = 1;
     shm->ram_size = (int32_t)TJE_IPC_RAM_SIZE;
     memset(shm->ram, 0, sizeof(shm->ram));
@@ -169,6 +170,7 @@ static void cmd_frame(const TjeCoreRequest *req, TjeCoreResponse *resp)
     }
     shm->audio_frames = 0;
     tje_native_set_display_widescreen(req->display_widescreen ? 1 : 0);
+    tje_native_set_display_side_by_side(req->display_side_by_side ? 1 : 0);
     int old_suppress = g_suppress_audio;
     g_suppress_audio = req->replay ? 1 : 0;
     int frame_ok = tje_native_run_frame((uint16_t)req->pad0, (uint16_t)req->pad1,

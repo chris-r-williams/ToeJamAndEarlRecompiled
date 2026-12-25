@@ -292,6 +292,7 @@ static void netplay_run_core_frame(App *app, uint16_t host_pad, uint16_t join_pa
     if (!app || !app->core)
         return;
     tje_core_set_display_widescreen(app->core, app->cfg.widescreen);
+    tje_core_set_display_side_by_side(app->core, app->cfg.side_by_side_split);
     tje_core_set_widescreen(app->core, app->cfg.widescreen && is_in_gameplay(app->core));
     tje_core_set_pad(app->core, 0, host_pad);
     tje_core_set_pad(app->core, 1, join_pad);
@@ -503,7 +504,8 @@ static bool lobby_start(App *app, char *err, size_t errlen)
     }
     if (!tje_net_open(app->net, app->cfg.netplay_mode, app->cfg.netplay_ip,
                       app->cfg.netplay_port, app->rom.sha1,
-                      app->cfg.widescreen ? 1 : 0, err, errlen)) {
+                      app->cfg.widescreen ? 1 : 0,
+                      app->cfg.side_by_side_split ? 1 : 0, err, errlen)) {
         tje_net_destroy(app->net);
         app->net = NULL;
         stop_game(app);
@@ -522,10 +524,18 @@ static void begin_play_state(App *app)
     app->last_w = app->last_h = 0;
     if (app->netplay_active) {
         int host_wide = tje_net_session_widescreen(app->net);
+        int host_side = tje_net_session_side_by_side(app->net);
+        bool changed = false;
         if (host_wide >= 0 && app->cfg.widescreen != (host_wide != 0)) {
             app->cfg.widescreen = host_wide != 0;
-            app_save_config(app);
+            changed = true;
         }
+        if (host_side >= 0 && app->cfg.side_by_side_split != (host_side != 0)) {
+            app->cfg.side_by_side_split = host_side != 0;
+            changed = true;
+        }
+        if (changed)
+            app_save_config(app);
         tje_net_start_session(app->net);
         app->netplay_active = true;
         app->netplay_esc_armed = false;
@@ -689,8 +699,10 @@ static void run_game_state(App *app)
 
     bool ran_frame = false;
     bool net_waiting = false;
-    if (app->core)
+    if (app->core) {
         tje_core_set_display_widescreen(app->core, app->cfg.widescreen);
+        tje_core_set_display_side_by_side(app->core, app->cfg.side_by_side_split);
+    }
     if (!overlay_open) {
         /* Widescreen state from decompiled REV 02 work-RAM symbols. */
         bool in_game = is_in_gameplay(app->core);
@@ -899,7 +911,8 @@ static void test_mode_run(App *app)
         app->net = tje_net_create();
         if (!app->net || !tje_net_open(app->net, app->cfg.netplay_mode, app->cfg.netplay_ip,
                                        app->cfg.netplay_port, app->rom.sha1,
-                                       app->cfg.widescreen ? 1 : 0, err, sizeof(err))) {
+                                       app->cfg.widescreen ? 1 : 0,
+                                       app->cfg.side_by_side_split ? 1 : 0, err, sizeof(err))) {
             fprintf(stderr, "netplay open failed: %s\n", err);
             app->quit = true;
             return;
@@ -979,6 +992,7 @@ static void test_mode_run(App *app)
     for (int f = 0; f < app->test_frames; ++f) {
         app->now = (double)f / 60.0;
         tje_core_set_display_widescreen(app->core, app->cfg.widescreen);
+        tje_core_set_display_side_by_side(app->core, app->cfg.side_by_side_split);
         tje_core_set_widescreen(app->core, app->cfg.widescreen && is_in_gameplay(app->core));
         uint16_t p0 = script_mask_for_frame(app, f);
         tje_core_set_pad(app->core, 0, p0);
@@ -1023,6 +1037,7 @@ static void print_usage(void)
            "  --scale NAME|N       Pixel scaling filter (nearest, bilinear, sharp, scale2x,\n"
            "                       scale3x, eagle2x, crt, lcd, pixelart)\n"
            "  --widescreen 0|1     In-game widescreen\n"
+           "  --side-by-side 0|1   Side-by-side split-screen (default top-bottom)\n"
            "  --integer 0|1        Integer scaling for pixel filters\n"
            "  --vsync 0|1          Vertical sync\n"
            "  --fullscreen         Start fullscreen\n"
@@ -1093,6 +1108,7 @@ int main(int argc, char **argv)
             app->cli_override = true;
         }
         else if (!strcmp(a, "--widescreen") && i + 1 < argc) { app->cfg.widescreen = atoi(argv[++i]) != 0; app->cli_override = true; }
+        else if (!strcmp(a, "--side-by-side") && i + 1 < argc) { app->cfg.side_by_side_split = atoi(argv[++i]) != 0; app->cli_override = true; }
         else if (!strcmp(a, "--integer") && i + 1 < argc) { app->cfg.integer_scale = atoi(argv[++i]) != 0; app->cli_override = true; }
         else if (!strcmp(a, "--vsync") && i + 1 < argc) { app->cfg.vsync = atoi(argv[++i]) != 0; app->cli_override = true; }
         else if (!strcmp(a, "--fullscreen")) { app->cfg.fullscreen = true; app->cli_override = true; }
