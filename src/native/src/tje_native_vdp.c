@@ -1148,6 +1148,15 @@ void tje_vdp_render_frame(int widescreen)
 
     int hblank_done = 0;
     int hline = tje_vdp.regs[10] & 0xFF;
+    /* In top/bottom split-screen the game skips updating a viewport's VDP
+     * scroll/base registers while that player's inventory window covers the
+     * half, leaving stale values from the other viewport. Drive the widescreen
+     * margins behind an inventory window from that player's own terrain plane
+     * and camera while the native renderer fills the fallback layout. */
+    int split_inv_primary = scene_mode == 0 && gSplitScreenEnabled &&
+                            gPlayerInventoryOpen[0] != 0;
+    int split_inv_secondary = scene_mode == 0 && gSplitScreenEnabled &&
+                              gPlayerInventoryOpen[1] != 0;
     for (int line = 0; line < TJE_SCREEN_H; ++line) {
         /* Split-screen still switches viewports at the HBlank boundary; normal
          * full-screen gameplay no longer mutates sprite/scroll state mid-frame. */
@@ -1162,6 +1171,24 @@ void tje_vdp_render_frame(int widescreen)
         if (side_move) {
             memset(&opt, 0, sizeof(opt));
             opt.force_black = 1;
+            op = &opt;
+        } else if (split_inv_primary && line < TJE_SCREEN_H / 2) {
+            memset(&opt, 0, sizeof(opt));
+            opt.plane_a_base = 0xA000;
+            opt.override_scroll = 1;
+            opt.scroll_x_a = -((int)gCamera1CommittedX);
+            opt.scroll_y_a = (int)gCamera1CommittedY;
+            opt.scroll_x_b = opt.scroll_x_a / 2;
+            opt.scroll_y_b = opt.scroll_y_a / 2;
+            op = &opt;
+        } else if (split_inv_secondary && line >= TJE_SCREEN_H / 2) {
+            memset(&opt, 0, sizeof(opt));
+            opt.plane_a_base = 0xC000;
+            opt.override_scroll = 1;
+            opt.scroll_x_a = -((int)gCamera2CommittedX);
+            opt.scroll_y_a = (int)gCamera2CommittedY - (TJE_SCREEN_H / 2);
+            opt.scroll_x_b = opt.scroll_x_a / 2;
+            opt.scroll_y_b = (int)gCamera2CommittedY / 2 - (TJE_SCREEN_H / 2);
             op = &opt;
         }
         render_scanline(line, x_min, width, wide, hud_overlay, op);
