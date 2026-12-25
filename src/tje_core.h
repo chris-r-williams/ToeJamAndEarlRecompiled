@@ -49,6 +49,7 @@ bool tje_core_elevator_ride(const TjeCore *core);
 bool tje_core_scene_widescreen(const TjeCore *core);
 void tje_core_set_display_widescreen(TjeCore *core, bool enabled);
 void tje_core_set_display_side_by_side(TjeCore *core, bool enabled);
+void tje_core_set_display_netplay_view(TjeCore *core, bool solo_view, int view_player);
 
 /* Input: frontend controller bitmask per Genesis port (0/1), converted to game bits. */
 void tje_core_set_pad(TjeCore *core, int port, uint16_t joypad_mask);

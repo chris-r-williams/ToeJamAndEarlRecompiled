@@ -8,6 +8,14 @@ static int g_scene_widescreen;
 static int g_display_widescreen;
 static int g_display_side_by_side;
 static int g_side_wipe_inset;
+static int g_netplay_solo_view;
+static int g_netplay_view_player;
+
+/* Reserved high bytes of the otherwise-unused native Z80 RAM mirror keep the
+ * netplay modal depth and previous HUD layout in the serialized VDP state so
+ * rollback snapshots restore them along with the rest of the frame state. */
+#define TJE_NETPLAY_MODAL_Z80_OFF 0x1FF0u
+#define TJE_NETPLAY_HUDMODE_Z80_OFF 0x1FF1u
 
 /* Game globals used by the widescreen name-table filler. */
 extern short gCamera1CommittedX, gCamera1CommittedY;
@@ -15,6 +23,10 @@ extern short gCamera2CommittedX, gCamera2CommittedY;
 extern char gSplitScreenEnabled;
 extern char gPlayerInventoryOpen[];
 extern char gVBlankGraphicsEnabled;
+extern char gInventoryRedrawPhase;
+extern char gHudRedrawPending;
+extern char gPlayerLives[];
+extern short gLifeRequestPending;
 extern unsigned char gPrimaryViewportUploadedLink;
 extern unsigned char gSecondaryViewportUploadedLink;
 extern unsigned short gCameraTileAttributes;
@@ -28,6 +40,11 @@ extern void HandleHBlank(void);
 extern int tje_irq_enabled;
 extern void (*gVBlankFunc)(void);
 extern void ElevatorRideVBlank(void);
+
+static int netplay_solo_elevator_shared(void)
+{
+    return g_netplay_solo_view && gVBlankFunc == ElevatorRideVBlank;
+}
 
 static uint8_t lut_bg[65536];
 static uint8_t lut_bg_ste[65536];
@@ -613,7 +630,8 @@ static int side_hud_slot_owner(int idx)
 }
 
 static void render_sprites_line(int line, int x_min, int x_max, int split_hud,
-                                int side_view, int side_left, int side_right)
+                                int side_view, int side_left, int side_right,
+                                int solo_view, int solo_player)
 {
     memset(line_spr, 0, sizeof(line_spr));
     memset(line_hud, 0, sizeof(line_hud));
@@ -634,6 +652,9 @@ static void render_sprites_line(int line, int x_min, int x_max, int split_hud,
         int x_override = -1;
         if (idx >= 1 && idx <= 10 && g_display_side_by_side &&
             (side_view || tje_vdp.split_transition >= 1)) {
+            skip = 1;
+        }
+        if ((solo_view || netplay_solo_elevator_shared()) && idx >= 1 && idx <= 10) {
             skip = 1;
         }
         if (side_view) {
@@ -679,6 +700,12 @@ static void render_sprites_line(int line, int x_min, int x_max, int split_hud,
                 rel = line + 128 - y - ((side_view == 1) ? 56 : -56);
             }
         }
+        if (solo_view && idx >= 25) {
+            /* Solo full-height view uses the split camera Y with a -56
+             * framing shift; secondary sprites carry the bottom-viewport
+             * +112 Y bias, so shift them by the opposite amount. */
+            rel = line + 128 - y - ((solo_player == 1) ? 56 : -56);
+        }
         if (!skip && rel >= 0 && rel < ht * 8) {
             /* PC port: no Genesis 20-sprites-per-line / 320-pixel limits.
              * Widescreen gameplay also shows virtual coordinates outside the
@@ -698,7 +725,7 @@ static void render_sprites_line(int line, int x_min, int x_max, int split_hud,
              * vertical divider and filters these slots above. */
             int divider_band = tje_vdp.wide_active &&
                                (gSplitScreenEnabled || tje_vdp.split_transition == 2) &&
-                               idx >= 1 && idx <= 10;
+                               idx >= 1 && idx <= 10 && !netplay_solo_elevator_shared();
             int first_draw_x = divider_band ? xpos - 320 : xpos;
             int last_draw_x = divider_band ? xpos + 320 : xpos;
             if (x_override >= 0)
@@ -756,6 +783,7 @@ typedef struct {
     int override_scroll;
     int scroll_x_a, scroll_y_a, scroll_x_b, scroll_y_b;
     int side_view, side_left, side_right;
+    int solo_view, solo_player;
     int dst_x;
     int force_black;
     int no_window;
@@ -867,7 +895,9 @@ static void render_scanline(int line, int x_min, int width, int wide, int hud_ov
     render_sprites_line(line, x_min, x_min + width, hud_overlay,
                         opt ? opt->side_view : 0,
                         opt ? opt->side_left : 0,
-                        opt ? opt->side_right : 0);
+                        opt ? opt->side_right : 0,
+                        opt ? opt->solo_view : 0,
+                        opt ? opt->solo_player : 0);
     uint16_t *dst = &tje_vdp.frame[(size_t)line * (size_t)tje_vdp.frame_w + (size_t)dst_x];
     for (int x = 0; x < width; ++x) {
         uint8_t bg = line_bg[x];
@@ -966,6 +996,97 @@ void tje_vdp_scene_widescreen_set(int mode)
 int tje_native_elevator_ride_active(void)
 {
     return gVBlankFunc == ElevatorRideVBlank;
+}
+
+/* Netplay single-view mode falls back to the ordinary two-player screen for
+ * modal/global states: inventory windows, map/ship screens, randomizer and
+ * synchronous loops, life-request prompts, elevator rides (shared full-screen
+ * ride), cutscenes/menus, final level, survivor and transitions. */
+static int netplay_solo_fallback_active(void)
+{
+    int lvl1, lvl2;
+    if (!g_netplay_solo_view)
+        return 0;
+    if (tje_vdp.z80_ram[TJE_NETPLAY_MODAL_Z80_OFF])
+        return 1;
+    if (gPlayerInventoryOpen[0] || gPlayerInventoryOpen[1])
+        return 1;
+    if (gInventoryRedrawPhase)
+        return 1;
+    if (gVBlankFunc != 0)
+        return 1;
+    if (g_scene_widescreen != 0)
+        return 1;
+    if (tje_vdp_window_fullscreen())
+        return 1;
+    if (tje_vdp.split_transition != 0)
+        return 1;
+    if (gLifeRequestPending != 0)
+        return 1;
+    if (gPlayerLives[0] < 0 || gPlayerLives[1] < 0)
+        return 1;
+    lvl1 = (int)(signed char)gPlayer1MapLevel;
+    lvl2 = (int)(signed char)gPlayer2MapLevel;
+    if (lvl1 < 1 || lvl1 > 25 || lvl2 < 1 || lvl2 > 25)
+        return 1;
+    return 0;
+}
+
+int tje_hw_netplay_solo_view(void)
+{
+    return g_netplay_solo_view;
+}
+
+int tje_hw_netplay_full_view(void)
+{
+    return g_netplay_solo_view && !netplay_solo_fallback_active();
+}
+
+int tje_hw_netplay_solo_hud(void)
+{
+    return g_netplay_solo_view && !netplay_solo_fallback_active();
+}
+
+void TjeNetplayModalPush(void)
+{
+    uint8_t *p;
+    if (!g_netplay_solo_view)
+        return;
+    p = &tje_vdp.z80_ram[TJE_NETPLAY_MODAL_Z80_OFF];
+    if (*p < 255u)
+        ++*p;
+}
+
+void TjeNetplayModalPop(void)
+{
+    uint8_t *p;
+    if (!g_netplay_solo_view)
+        return;
+    p = &tje_vdp.z80_ram[TJE_NETPLAY_MODAL_Z80_OFF];
+    if (*p)
+        --*p;
+}
+
+/* Called at each VBlank: when shared-style HUD vs split-style HUD changes,
+ * request a deterministic redraw through the game's normal HUD path. */
+void TjeNetplayHudTick(void)
+{
+    uint8_t *slot = &tje_vdp.z80_ram[TJE_NETPLAY_HUDMODE_Z80_OFF];
+    if (!g_netplay_solo_view) {
+        *slot = 0;
+        return;
+    }
+    uint8_t desired = tje_hw_netplay_solo_hud() ? 1u : 0u;
+    if (*slot != desired) {
+        *slot = desired;
+        gHudRedrawPending = 1;
+    }
+}
+
+void tje_native_set_netplay_view(int solo_view, int view_player)
+{
+    g_netplay_solo_view = solo_view ? 1 : 0;
+    g_netplay_view_player = view_player ? 1 : 0;
 }
 
 static void ws_fill_plane(uint16_t vram_base, const unsigned short *map, int level,
@@ -1096,6 +1217,45 @@ static void render_side_gameplay(int wide)
     draw_vertical_divider(width);
 }
 
+/* Netplay solo view: render the local player's full-screen single-player-like
+ * viewport from the split-screen camera/plane data, with the combined
+ * two-player HUD overlaid across the center bottom. */
+static void render_solo_view(int wide)
+{
+    int width = wide ? TJE_WIDE_W : TJE_SCREEN_W;
+    int x_min = wide ? -TJE_WIDE_EXTRA : 0;
+    int view = g_netplay_view_player ? 1 : 0;
+    int cam_x = view == 0 ? (int)gCamera1CommittedX : (int)gCamera2CommittedX;
+    int cam_y = view == 0 ? (int)gCamera1CommittedY : (int)gCamera2CommittedY;
+    uint8_t *sat = tje_vdp.sat_shadow;
+    uint8_t saved23 = sat[23u * 8u + 3u];
+    uint8_t saved24 = sat[24u * 8u + 3u];
+    RenderLineOpts o;
+
+    if (view == 0) {
+        sat[23u * 8u + 3u] = gPrimaryViewportUploadedLink;
+        sat[24u * 8u + 3u] = 127;
+    } else {
+        sat[23u * 8u + 3u] = 24;
+        sat[24u * 8u + 3u] = gSecondaryViewportUploadedLink;
+    }
+    for (int row = 0; row < TJE_SCREEN_H; ++row) {
+        memset(&o, 0, sizeof(o));
+        o.plane_a_base = view == 0 ? 0xA000 : 0xC000;
+        o.override_scroll = 1;
+        o.scroll_x_a = -cam_x;
+        o.scroll_y_a = cam_y - 56;
+        o.scroll_x_b = o.scroll_x_a / 2;
+        o.scroll_y_b = o.scroll_y_a / 2;
+        o.solo_view = 1;
+        o.solo_player = view + 1;
+        o.no_window = 0;
+        render_scanline(row, x_min, width, wide, 1, &o);
+    }
+    sat[23u * 8u + 3u] = saved23;
+    sat[24u * 8u + 3u] = saved24;
+}
+
 void tje_vdp_render_frame(int widescreen)
 {
     int wide = widescreen ? 1 : 0;
@@ -1105,7 +1265,10 @@ void tje_vdp_render_frame(int widescreen)
     int side_cfg = g_display_side_by_side != 0;
     int side_wipe = side_cfg && tje_vdp.split_transition == 1;
     int side_move = side_cfg && tje_vdp.split_transition == 2;
-    int side_gameplay = side_gameplay_render_active();
+    int solo_render = g_netplay_solo_view && tje_hw_netplay_full_view() &&
+                      gSplitScreenEnabled && scene_mode == 0 &&
+                      !tje_native_elevator_ride_active();
+    int side_gameplay = solo_render ? 0 : side_gameplay_render_active();
     if (wide && (scene_mode == 2 || scene_mode == 4 || scene_mode == 5 ||
                  scene_mode == 7 || scene_mode == 8))
         x_min = -TJE_WIDE_EXTRA + 4; /* tile-aligned 48px left / 56px right view */
@@ -1121,6 +1284,8 @@ void tje_vdp_render_frame(int widescreen)
             tje_vdp_ws_update_vram();
         } else if (scene_mode) {
             /* Sega logo / intro / ending / ship / menu scenes own their full-width planes. */
+        } else if (solo_render) {
+            /* Netplay solo view fills both player planes below. */
         } else if (side_gameplay || side_move) {
             /* Side-by-side fills both full-height views itself. */
         } else if (tje_native_elevator_ride_active()) {
@@ -1129,10 +1294,14 @@ void tje_vdp_render_frame(int widescreen)
             tje_vdp_ws_update_vram();
         }
     }
-    if (side_gameplay)
+    if (solo_render || side_gameplay)
         side_fill_planes();
     build_pixel_out();
 
+    if (solo_render) {
+        render_solo_view(wide);
+        return;
+    }
     if (side_gameplay) {
         render_side_gameplay(wide);
         return;
@@ -1160,7 +1329,8 @@ void tje_vdp_render_frame(int widescreen)
     for (int line = 0; line < TJE_SCREEN_H; ++line) {
         /* Split-screen still switches viewports at the HBlank boundary; normal
          * full-screen gameplay no longer mutates sprite/scroll state mid-frame. */
-        int viewport_split = gSplitScreenEnabled || gPlayerInventoryOpen[0] || gPlayerInventoryOpen[1];
+        int viewport_split = (gSplitScreenEnabled && !netplay_solo_elevator_shared()) ||
+                             gPlayerInventoryOpen[0] || gPlayerInventoryOpen[1];
         if (!hblank_done && viewport_split && tje_irq_enabled &&
             (tje_vdp.regs[0] & 0x10) && line == hline) {
             hblank_done = 1;

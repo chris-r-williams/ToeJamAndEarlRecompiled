@@ -54,6 +54,7 @@ void tje_config_defaults(TjeConfig *cfg)
     cfg->volume = 0.8f;
     cfg->show_fps = false;
     cfg->netplay_mode = 0;
+    cfg->netplay_split_screen = false;
     snprintf(cfg->netplay_ip, sizeof(cfg->netplay_ip), "127.0.0.1");
     cfg->netplay_port = 7777;
     tje_config_reset_bindings(cfg);
@@ -115,6 +116,7 @@ void tje_config_load(TjeConfig *cfg, const char *path)
             int v = atoi(val);
             if (v >= 0 && v <= 2) cfg->netplay_mode = v;
         }
+        else if (!strcmp(key, "netplay_split_screen")) cfg->netplay_split_screen = atoi(val) != 0;
         else if (!strcmp(key, "netplay_ip")) snprintf(cfg->netplay_ip, sizeof(cfg->netplay_ip), "%s", val);
         else if (!strcmp(key, "netplay_port")) {
             int v = atoi(val);
@@ -207,7 +209,7 @@ bool tje_config_save(const TjeConfig *cfg, const char *path)
     if (!f)
         return false;
     fprintf(f, "# ToeJam & Earl Recompiled configuration\n");
-    fprintf(f, "config_version=3\n");
+    fprintf(f, "config_version=4\n");
     fprintf(f, "rom_path=%s\n", cfg->rom_path);
     fprintf(f, "browse_dir=%s\n", cfg->browse_dir);
     fprintf(f, "scale_mode=%d\n", cfg->scale_mode);
@@ -219,6 +221,7 @@ bool tje_config_save(const TjeConfig *cfg, const char *path)
     fprintf(f, "volume=%.3f\n", (double)cfg->volume);
     fprintf(f, "show_fps=%d\n", cfg->show_fps ? 1 : 0);
     fprintf(f, "netplay_mode=%d\n", cfg->netplay_mode);
+    fprintf(f, "netplay_split_screen=%d\n", cfg->netplay_split_screen ? 1 : 0);
     fprintf(f, "netplay_ip=%s\n", cfg->netplay_ip);
     fprintf(f, "netplay_port=%d\n", cfg->netplay_port);
     for (int a = 0; a < TJE_CTRL_COUNT; ++a) {

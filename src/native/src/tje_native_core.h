@@ -24,6 +24,7 @@ int tje_native_elevator_ride_active(void);
 int tje_native_scene_widescreen(void);
 void tje_native_set_display_widescreen(int enabled);
 void tje_native_set_display_side_by_side(int enabled);
+void tje_native_set_netplay_view(int solo_view, int view_player);
 int tje_native_save_state(const char *path, const char *rom_sha1,
                           char *err, size_t errlen);
 int tje_native_load_state(const char *path, const char *rom_sha1,

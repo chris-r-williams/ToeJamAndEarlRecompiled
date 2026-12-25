@@ -19,6 +19,7 @@ enum {
     F_CONTROLS,
     F_VOLUME,
     F_NET_MODE,
+    F_NET_SPLIT,
     F_NET_PORT,
     F_NET_IP,
     F_LAUNCH,
@@ -280,30 +281,30 @@ static void build_layout(TjeLauncher *ui)
     const float px = 604, py = 44, pw = 636, ph = 652;
     (void)px; (void)py; (void)pw; (void)ph;
     ui->ctrl_rect[F_BROWSE] = (SDL_FRect){ 1044, 84, 172, 40 };
-    float row_y = 212;
+    float row_y = 208;
     ui->ctrl_rect[F_SCALE] = (SDL_FRect){ 952, row_y, 264, 30 };
     ui->ctrl_left[F_SCALE] = (SDL_FRect){ 952, row_y, 36, 30 };
     ui->ctrl_right[F_SCALE] = (SDL_FRect){ 1180, row_y, 36, 30 };
-    row_y += 34;
+    row_y += 31;
     ui->ctrl_rect[F_WIDE] = (SDL_FRect){ 1094, row_y, 122, 30 };
-    row_y += 34;
+    row_y += 31;
     ui->ctrl_rect[F_SIDE] = (SDL_FRect){ 1094, row_y, 122, 30 };
-    row_y += 34;
+    row_y += 31;
     ui->ctrl_rect[F_INTEGER] = (SDL_FRect){ 1094, row_y, 122, 30 };
-    row_y += 34;
+    row_y += 31;
     ui->ctrl_rect[F_VSYNC] = (SDL_FRect){ 1094, row_y, 122, 30 };
-    row_y += 34;
+    row_y += 31;
     ui->ctrl_rect[F_FULLSCREEN] = (SDL_FRect){ 1094, row_y, 122, 30 };
-    row_y += 34;
     ui->ctrl_rect[F_CONTROLS] = (SDL_FRect){ 80, 540, 464, 36 };
-    ui->ctrl_rect[F_VOLUME] = (SDL_FRect){ 964, row_y, 170, 30 };
+    ui->ctrl_rect[F_VOLUME] = (SDL_FRect){ 964, 392, 170, 30 };
     ui->ctrl_left[F_VOLUME] = ui->ctrl_rect[F_VOLUME];
     ui->ctrl_right[F_VOLUME] = ui->ctrl_rect[F_VOLUME];
-    ui->ctrl_rect[F_NET_MODE] = (SDL_FRect){ 952, 490, 264, 30 };
-    ui->ctrl_left[F_NET_MODE] = (SDL_FRect){ 952, 490, 36, 30 };
-    ui->ctrl_right[F_NET_MODE] = (SDL_FRect){ 1180, 490, 36, 30 };
+    ui->ctrl_rect[F_NET_MODE] = (SDL_FRect){ 952, 460, 264, 30 };
+    ui->ctrl_left[F_NET_MODE] = (SDL_FRect){ 952, 460, 36, 30 };
+    ui->ctrl_right[F_NET_MODE] = (SDL_FRect){ 1180, 460, 36, 30 };
+    ui->ctrl_rect[F_NET_SPLIT] = (SDL_FRect){ 1094, 492, 122, 30 };
     ui->ctrl_rect[F_NET_PORT] = (SDL_FRect){ 1074, 524, 142, 30 };
-    ui->ctrl_rect[F_NET_IP] = (SDL_FRect){ 952, 558, 264, 30 };
+    ui->ctrl_rect[F_NET_IP] = (SDL_FRect){ 952, 556, 264, 30 };
     ui->ctrl_rect[F_LAUNCH] = (SDL_FRect){ 628, 628, 356, 46 };
     ui->ctrl_rect[F_QUIT] = (SDL_FRect){ 1000, 628, 216, 46 };
     ui->browser_panel = (SDL_FRect){ 140, 72, 1000, 576 };
@@ -349,6 +350,8 @@ static void adjust_focus(TjeLauncher *ui, int dir, bool activate)
     } else if (f == F_NET_MODE) {
         cfg->netplay_mode = (cfg->netplay_mode + dir + 3) % 3;
         if (cfg->netplay_mode < 0) cfg->netplay_mode = 0;
+    } else if (f == F_NET_SPLIT) {
+        cfg->netplay_split_screen = activate ? !cfg->netplay_split_screen : (dir > 0);
     }
 }
 
@@ -412,7 +415,8 @@ static void activate_control(TjeLauncher *ui, TjeLauncherEvent *out, bool is_cli
         } else {
             adjust_focus(ui, 1, false);
         }
-    } else if (f == F_WIDE || f == F_SIDE || f == F_INTEGER || f == F_VSYNC || f == F_FULLSCREEN) {
+    } else if (f == F_WIDE || f == F_SIDE || f == F_INTEGER || f == F_VSYNC || f == F_FULLSCREEN ||
+               f == F_NET_SPLIT) {
         if (is_click)
             adjust_focus(ui, 0, true);
         else
@@ -439,6 +443,7 @@ static int focus_order(const TjeLauncher *ui, int *order)
     order[n++] = F_CONTROLS;
     order[n++] = F_VOLUME;
     order[n++] = F_NET_MODE;
+    order[n++] = F_NET_SPLIT;
     if (ui->cfg->netplay_mode == TJE_NET_JOIN)
         order[n++] = F_NET_IP;
     order[n++] = F_NET_PORT;
@@ -615,30 +620,32 @@ static void draw_launcher_screen(TjeLauncher *ui, SDL_Renderer *ren, const TjeIn
 
     tje_ui_text(ren, 628, 188, "OPTIONS", 2.0f, C_PINK, true);
     char valbuf[64];
-    draw_key_value_row(ren, 212, "PIXEL SCALING", tje_scale_mode_name((TjeScaleMode)cfg->scale_mode),
+    draw_key_value_row(ren, 208, "PIXEL SCALING", tje_scale_mode_name((TjeScaleMode)cfg->scale_mode),
                        ui->focus == F_SCALE, true);
-    draw_toggle_row(ren, 246, "WIDESCREEN (IN-GAME)", cfg->widescreen, ui->focus == F_WIDE);
-    draw_toggle_row(ren, 280, "SIDE-BY-SIDE SPLIT-SCREEN", cfg->side_by_side_split, ui->focus == F_SIDE);
-    draw_toggle_row(ren, 314, "INTEGER SCALING", cfg->integer_scale, ui->focus == F_INTEGER);
-    draw_toggle_row(ren, 348, "VSYNC", cfg->vsync, ui->focus == F_VSYNC);
-    draw_toggle_row(ren, 382, "FULLSCREEN", cfg->fullscreen, ui->focus == F_FULLSCREEN);
+    draw_toggle_row(ren, 239, "WIDESCREEN (IN-GAME)", cfg->widescreen, ui->focus == F_WIDE);
+    draw_toggle_row(ren, 270, "SIDE-BY-SIDE SPLIT-SCREEN", cfg->side_by_side_split, ui->focus == F_SIDE);
+    draw_toggle_row(ren, 301, "INTEGER SCALING", cfg->integer_scale, ui->focus == F_INTEGER);
+    draw_toggle_row(ren, 332, "VSYNC", cfg->vsync, ui->focus == F_VSYNC);
+    draw_toggle_row(ren, 363, "FULLSCREEN", cfg->fullscreen, ui->focus == F_FULLSCREEN);
 
     /* Volume slider */
     bool vf = ui->focus == F_VOLUME;
-    tje_ui_text(ren, 628, 422, "VOLUME", 2.0f, vf ? C_YELLOW : C_TEXT, true);
-    SDL_FRect sr = { 964, 416, 170, 30 };
+    tje_ui_text(ren, 628, 398, "VOLUME", 2.0f, vf ? C_YELLOW : C_TEXT, true);
+    SDL_FRect sr = { 964, 392, 170, 30 };
     tje_ui_rect(ren, sr.x, sr.y + 10, sr.w, 10, (SDL_Color){ 34, 28, 72, 255 });
     tje_ui_rect(ren, sr.x, sr.y + 10, sr.w * cfg->volume, 10, vf ? C_YELLOW : C_PINK);
     float kx = sr.x + sr.w * cfg->volume;
     tje_ui_rect(ren, kx - 5, sr.y + 4, 10, 22, vf ? C_YELLOW : C_TEXT);
     tje_ui_rect_outline(ren, sr.x - 2, sr.y, sr.w + 4, 30, vf ? C_YELLOW : C_BORDER, 2);
     snprintf(valbuf, sizeof(valbuf), "%d%%", (int)(cfg->volume * 100.0f + 0.5f));
-    tje_ui_text_right(ren, 1216, 422, valbuf, 2.0f, vf ? C_YELLOW : C_MUTED, true);
+    tje_ui_text_right(ren, 1216, 398, valbuf, 2.0f, vf ? C_YELLOW : C_MUTED, true);
 
-    tje_ui_rect(ren, 628, 458, 588, 2, (SDL_Color){ 88, 68, 146, 255 });
-    tje_ui_text(ren, 628, 468, "NETPLAY (UDP CO-OP)", 2.0f, C_PINK, true);
-    draw_key_value_row(ren, 490, "NETPLAY MODE", net_mode_name(cfg->netplay_mode),
+    tje_ui_rect(ren, 628, 432, 588, 2, (SDL_Color){ 88, 68, 146, 255 });
+    tje_ui_text(ren, 628, 440, "NETPLAY (UDP CO-OP)", 2.0f, C_PINK, true);
+    draw_key_value_row(ren, 460, "NETPLAY MODE", net_mode_name(cfg->netplay_mode),
                        ui->focus == F_NET_MODE, true);
+    draw_toggle_row(ren, 492, "NETPLAY SPLIT-SCREEN", cfg->netplay_split_screen,
+                    ui->focus == F_NET_SPLIT);
 
     bool net_enabled = cfg->netplay_mode != TJE_NET_OFFLINE;
     bool port_enabled = net_enabled;
@@ -654,19 +661,19 @@ static void draw_launcher_screen(TjeLauncher *ui, SDL_Renderer *ren, const TjeIn
                   port_enabled, now);
 
     if (cfg->netplay_mode == TJE_NET_JOIN) {
-        tje_ui_text(ren, 628, 564, "HOST IP", 2.0f,
+        tje_ui_text(ren, 628, 562, "HOST IP", 2.0f,
                     ui->focus == F_NET_IP ? C_YELLOW : C_TEXT, true);
         char iptxt[64];
         if (ui->editing && ui->edit_field == F_NET_IP)
             snprintf(iptxt, sizeof(iptxt), "%s", ui->edit_buf);
         else
             snprintf(iptxt, sizeof(iptxt), "%s", cfg->netplay_ip);
-        draw_text_box(ren, (SDL_FRect){ 952, 558, 264, 30 }, iptxt,
+        draw_text_box(ren, (SDL_FRect){ 952, 556, 264, 30 }, iptxt,
                       ui->focus == F_NET_IP, ui->editing && ui->edit_field == F_NET_IP, true, now);
     } else if (cfg->netplay_mode == TJE_NET_HOST) {
-        tje_ui_text(ren, 628, 564, "PLAYER 2 JOINS YOUR IP ON THE PORT ABOVE", 1.4f, C_MUTED, true);
+        tje_ui_text(ren, 628, 562, "PLAYER 2 JOINS YOUR IP ON THE PORT ABOVE", 1.4f, C_MUTED, true);
     } else {
-        tje_ui_text(ren, 628, 564, "SELECT HOST OR JOIN TO PLAY CO-OP OVER UDP", 1.4f, C_DIM, true);
+        tje_ui_text(ren, 628, 562, "SELECT HOST OR JOIN TO PLAY CO-OP OVER UDP", 1.4f, C_DIM, true);
     }
 
     const char *nethint = "";
@@ -676,9 +683,9 @@ static void draw_launcher_screen(TjeLauncher *ui, SDL_Renderer *ren, const TjeIn
         nethint = "CONNECTS TO THE HOST AND STARTS THE SAME FRAME.";
     else
         nethint = "OFFLINE PLAY - BOTH PLAYERS ON THIS MACHINE.";
-    tje_ui_text(ren, 628, 600, nethint, 1.2f, C_MUTED, true);
+    tje_ui_text(ren, 628, 596, nethint, 1.2f, C_MUTED, true);
     if (ui->editing)
-        tje_ui_text(ren, 628, 612, "EDITING: TYPE VALUE, ENTER CONFIRM, ESC CANCEL", 1.2f, C_TEAL, true);
+        tje_ui_text(ren, 628, 608, "EDITING: TYPE VALUE, ENTER CONFIRM, ESC CANCEL", 1.2f, C_TEAL, true);
 
     /* Launch / quit buttons */
     bool launch_focus = (ui->focus == F_LAUNCH);

@@ -19,7 +19,8 @@ void tje_net_destroy(TjeNetplay *n);
 /* Open a lobby socket. host: binds port and waits; join: sends HELLO to ip:port. */
 bool tje_net_open(TjeNetplay *n, int mode, const char *ip, int port,
                   const char *sha1_hex, int host_widescreen,
-                  int host_side_by_side, char *err, size_t errlen);
+                  int host_side_by_side, int host_netplay_split,
+                  char *err, size_t errlen);
 void tje_net_close(TjeNetplay *n);
 void tje_net_poll(TjeNetplay *n);
 
@@ -36,6 +37,9 @@ int tje_net_session_widescreen(const TjeNetplay *n);
 /* Host's negotiated split-screen layout: 1 = side-by-side, 0 = top/bottom,
  * -1 while a joiner has not received the host handshake yet. */
 int tje_net_session_side_by_side(const TjeNetplay *n);
+/* Host's negotiated netplay split-screen toggle: 1 = normal two-player
+ * shared/split screen, 0 = per-player single view (default), -1 until handshake. */
+int tje_net_session_netplay_split(const TjeNetplay *n);
 uint32_t tje_net_predicted_frames(const TjeNetplay *n);
 double tje_net_rtt_ms(const TjeNetplay *n);
 uint32_t tje_net_local_frame(const TjeNetplay *n);

@@ -94,37 +94,83 @@ if [ -n "${TJE_REV00_ROM:-}" ] && [ -f "${TJE_REV00_ROM:-}" ]; then
   test -s "$TMP/rev00.bmp"
 fi
 
-echo "[6/7] input-only rollback netplay (host + join) and screen-layout handshake stay deterministic"
-( "$BIN" --rom "$ROM" --netplay host --port "$PORT" --frames 1001 --widescreen 1 \
-    --input-script "$GAMEPLAY_SCHED" --raw-screenshot "$TMP/host.bmp" 2>"$TMP/host.log" ) &
+echo "[6/7] input-only rollback netplay (host + join), split-screen toggle and handshake"
+JOIN_SCHED="850-900:right"
+# Split-screen ON keeps the ordinary mirrored two-player screen.
+( "$BIN" --rom "$ROM" --netplay host --port "$PORT" --netplay-split 1 --frames 1001 \
+    --widescreen 1 --input-script "$GAMEPLAY_SCHED" --raw-screenshot "$TMP/host.bmp" 2>"$TMP/host.log" ) &
 sleep 0.5
-"$BIN" --rom "$ROM" --netplay join --connect 127.0.0.1 --port "$PORT" --frames 1001 \
-  --widescreen 1 --input-script "$GAMEPLAY_SCHED" --raw-screenshot "$TMP/join.bmp" 2>"$TMP/join.log"
+"$BIN" --rom "$ROM" --netplay join --connect 127.0.0.1 --port "$PORT" --netplay-split 1 \
+  --frames 1001 --widescreen 1 --input-script "$JOIN_SCHED" --raw-screenshot "$TMP/join.bmp" 2>"$TMP/join.log"
 wait
 grep -q "core_w=424 core_h=224" "$TMP/host.log"
 grep -q "lvl=1/1" "$TMP/join.log"
 ! grep -q "LOST\|DESYNC" "$TMP/host.log"
 ! grep -q "LOST\|DESYNC" "$TMP/join.log"
+grep -q "netplay=host split=1" "$TMP/host.log"
+grep -q "netplay=join split=1" "$TMP/join.log"
 cmp -s "$TMP/host.bmp" "$TMP/join.bmp"
 test -s "$TMP/host.bmp"
-# Joiner adopts the host's screen ratio and split layout (widescreen 1 +
-# side-by-side vs joiner 4:3 + top/bottom); the split output must match.
-( "$BIN" --rom "$ROM" --netplay host --port "$((PORT + 1))" --frames 1300 --widescreen 1 \
-    --side-by-side 1 --input-script "$SIDE_SCHED" \
+# Default solo views: each peer sees its own centered viewport, so the two
+# final frames must differ while the session stays deterministic.
+( "$BIN" --rom "$ROM" --netplay host --port "$((PORT + 1))" --netplay-split 0 --frames 1001 \
+    --widescreen 1 --input-script "$GAMEPLAY_SCHED" --raw-screenshot "$TMP/host_solo.bmp" 2>"$TMP/host_solo.log" ) &
+sleep 0.5
+"$BIN" --rom "$ROM" --netplay join --connect 127.0.0.1 --port "$((PORT + 1))" --netplay-split 0 \
+  --frames 1001 --widescreen 1 --input-script "$JOIN_SCHED" --raw-screenshot "$TMP/join_solo.bmp" 2>"$TMP/join_solo.log"
+wait
+grep -q "core_w=424 core_h=224" "$TMP/host_solo.log"
+grep -q "lvl=1/1" "$TMP/join_solo.log"
+! grep -q "LOST\|DESYNC" "$TMP/host_solo.log"
+! grep -q "LOST\|DESYNC" "$TMP/join_solo.log"
+grep -q "netplay=host split=0" "$TMP/host_solo.log"
+grep -q "netplay=join split=0" "$TMP/join_solo.log"
+test -s "$TMP/host_solo.bmp"
+test -s "$TMP/join_solo.bmp"
+if cmp -s "$TMP/host_solo.bmp" "$TMP/join_solo.bmp"; then
+  echo "netplay solo views unexpectedly identical" >&2
+  exit 1
+fi
+# Joiner adopts the host's screen ratio, side-by-side layout and netplay
+# split-screen toggle (widescreen 1 + side-by-side + split 1 vs joiner 4:3 +
+# top/bottom + solo view); both screens then match.
+( "$BIN" --rom "$ROM" --netplay host --port "$((PORT + 2))" --netplay-split 1 --frames 1300 --widescreen 1 \
+    --side-by-side 1 --input-script "$GAMEPLAY_SCHED" \
     --raw-screenshot "$TMP/host_ratio.bmp" 2>"$TMP/host_ratio.log" ) &
 sleep 0.5
-"$BIN" --rom "$ROM" --netplay join --connect 127.0.0.1 --port "$((PORT + 1))" --frames 1300 \
-  --widescreen 0 --side-by-side 0 --input-script "$SIDE_SCHED" \
+"$BIN" --rom "$ROM" --netplay join --connect 127.0.0.1 --port "$((PORT + 2))" --netplay-split 0 --frames 1300 \
+  --widescreen 0 --side-by-side 0 --input-script "$JOIN_SCHED" \
   --raw-screenshot "$TMP/join_ratio.bmp" 2>"$TMP/join_ratio.log"
 wait
 grep -q "core_w=424 core_h=224" "$TMP/host_ratio.log"
 grep -q "core_w=424 core_h=224" "$TMP/join_ratio.log"
 grep -q "widescreen_render=1" "$TMP/join_ratio.log"
+grep -q "netplay=join split=1" "$TMP/join_ratio.log"
 ! grep -q "LOST\|DESYNC" "$TMP/host_ratio.log"
 ! grep -q "LOST\|DESYNC" "$TMP/join_ratio.log"
 cmp -s "$TMP/host_ratio.bmp" "$TMP/join_ratio.bmp"
 if cmp -s "$TMP/host_ratio.bmp" "$TMP/split_1_0.bmp"; then
   echo "netplay side-by-side layout did not take effect" >&2
+  exit 1
+fi
+# Reverse handshake: joiner starts with split-screen ON but adopts host's
+# default solo view (split 0).
+( "$BIN" --rom "$ROM" --netplay host --port "$((PORT + 3))" --netplay-split 0 --frames 1001 --widescreen 1 \
+    --side-by-side 0 --input-script "$GAMEPLAY_SCHED" \
+    --raw-screenshot "$TMP/host_rev.bmp" 2>"$TMP/host_rev.log" ) &
+sleep 0.5
+"$BIN" --rom "$ROM" --netplay join --connect 127.0.0.1 --port "$((PORT + 3))" --netplay-split 1 --frames 1001 \
+  --widescreen 0 --side-by-side 0 --input-script "$JOIN_SCHED" \
+  --raw-screenshot "$TMP/join_rev.bmp" 2>"$TMP/join_rev.log"
+wait
+grep -q "core_w=424 core_h=224" "$TMP/join_rev.log"
+grep -q "netplay=join split=0" "$TMP/join_rev.log"
+! grep -q "LOST\|DESYNC" "$TMP/host_rev.log"
+! grep -q "LOST\|DESYNC" "$TMP/join_rev.log"
+test -s "$TMP/host_rev.bmp"
+test -s "$TMP/join_rev.bmp"
+if cmp -s "$TMP/host_rev.bmp" "$TMP/join_rev.bmp"; then
+  echo "netplay solo view handshake did not take effect" >&2
   exit 1
 fi
 

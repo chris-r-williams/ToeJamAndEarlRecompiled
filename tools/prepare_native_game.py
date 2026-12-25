@@ -171,6 +171,38 @@ def patch_common(rel: str, src: str) -> str:
     if rel == "src/core/startup_and_main_loop.c":
         src = src.replace("    short frame;\n    unsigned short time;\n",
                           "    short frame = 0;\n    unsigned short time;\n", 1)
+        old = ("void HandleVBlank()\n"
+               "{\n"
+               "    if (gVBlankFunc)\n"
+               "        (*gVBlankFunc)();")
+        new = ("void HandleVBlank()\n"
+               "{\n"
+               "    TjeNetplayHudTick();\n"
+               "    if (gVBlankFunc)\n"
+               "        (*gVBlankFunc)();")
+        if old not in src:
+            raise RuntimeError("HandleVBlank entry pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("void UpdateScreenSplitMode(force)\n"
+               "char force;\n"
+               "{\n"
+               "    short handled, distance_y, distance_x;\n"
+               "    if (force) {")
+        new = ("void UpdateScreenSplitMode(force)\n"
+               "char force;\n"
+               "{\n"
+               "    short handled, distance_y, distance_x;\n"
+               "    if (tje_hw_netplay_solo_view() &&\n"
+               "        gPlayerLives[PLAYER_TOEJAM] >= 0 && gPlayer2Lives >= 0 &&\n"
+               "        gPlayer1MapLevel < LEVEL_FINAL && gPlayer2MapLevel < LEVEL_FINAL) {\n"
+               "        if (!gSplitScreenEnabled || force)\n"
+               "            EnterSplitScreen(0);\n"
+               "        return;\n"
+               "    }\n"
+               "    if (force) {")
+        if old not in src:
+            raise RuntimeError("UpdateScreenSplitMode entry pattern not found")
+        src = src.replace(old, new, 1)
         old = "        while (time == gFrameCounter)\n            GetRandomNumber();"
         new = ("        while (time == gFrameCounter) {\n"
                "            GetRandomNumber();\n"
@@ -252,6 +284,30 @@ def patch_common(rel: str, src: str) -> str:
         if old not in src:
             raise RuntimeError("inventory font DMA pattern not found")
         src = src.replace(old, new, 1)
+        old = ("void RandomizePresents(player_number)\n"
+               "int player_number;\n"
+               "{\n"
+               "    short frame, close_other = 0;\n\n"
+               "    SetupPresentIdentities();")
+        new = ("void RandomizePresents(player_number)\n"
+               "int player_number;\n"
+               "{\n"
+               "    short frame, close_other = 0;\n\n"
+               "    TjeNetplayModalPush();\n"
+               "    SetupPresentIdentities();")
+        if old not in src:
+            raise RuntimeError("randomizer entry pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("    if (close_other)\n"
+               "        ToggleInventory(player_number ^ 1);\n"
+               "}")
+        new = ("    if (close_other)\n"
+               "        ToggleInventory(player_number ^ 1);\n"
+               "    TjeNetplayModalPop();\n"
+               "}")
+        if old not in src:
+            raise RuntimeError("randomizer exit pattern not found")
+        src = src.replace(old, new, 1)
 
     if rel == "src/sprites/load_sprites.c":
         old = "        DmaCopyWordsToVram(tile_source, gSpriteTileUploadRuns[queue_index] << 5, word_count);"
@@ -270,8 +326,62 @@ def patch_common(rel: str, src: str) -> str:
         if old not in src:
             raise RuntimeError("hud raw tile DMA pattern not found")
         src = src.replace(old, new, 1)
+        # Netplay solo view uses the combined shared-screen HUD while the
+        # underlying two-player simulation stays in split-screen mode.
+        old = "    if (!gSplitScreenEnabled && !gPlayerInventoryOpen[PLAYER_TOEJAM] && !gPlayerInventoryOpen[PLAYER_EARL]) {"
+        new = "    if ((!gSplitScreenEnabled || tje_hw_netplay_solo_hud()) && !gPlayerInventoryOpen[PLAYER_TOEJAM] && !gPlayerInventoryOpen[PLAYER_EARL]) {"
+        if old not in src:
+            raise RuntimeError("HUD shared branch pattern not found")
+        src = src.replace(old, new, 1)
+        old = "else if (gSplitScreenEnabled || gPlayerInventoryOpen[player_number ^ 1]) {"
+        new = "else if ((gSplitScreenEnabled && !tje_hw_netplay_solo_hud()) || gPlayerInventoryOpen[player_number ^ 1]) {"
+        if src.count(old) != 3:
+            raise RuntimeError("HUD split layout conditions not found")
+        src = src.replace(old, new)
+        old = "else if (gSplitScreenEnabled || gPlayerInventoryOpen[player ^ 1]) {"
+        new = "else if ((gSplitScreenEnabled && !tje_hw_netplay_solo_hud()) || gPlayerInventoryOpen[player ^ 1]) {"
+        if old not in src:
+            raise RuntimeError("HUD lives layout condition not found")
+        src = src.replace(old, new, 1)
+        old = "        if (!gSplitScreenEnabled)\n            gHudRedrawPending = 1;"
+        new = "        if (!gSplitScreenEnabled || tje_hw_netplay_solo_hud())\n            gHudRedrawPending = 1;"
+        if old not in src:
+            raise RuntimeError("HUD promotion redraw condition not found")
+        src = src.replace(old, new, 1)
 
     if rel == "src/map/map_drawing_and_controller.c":
+        old = ("void DrawGameMap(player)\n"
+               "short player;\n"
+               "{\n"
+               "    struct hardware_sprite sprites[HARDWARE_SPRITE_COUNT];\n"
+               "    short map_number, buttons;\n\n"
+               "    map_number = 0;")
+        new = ("void DrawGameMap(player)\n"
+               "short player;\n"
+               "{\n"
+               "    struct hardware_sprite sprites[HARDWARE_SPRITE_COUNT];\n"
+               "    short map_number, buttons;\n\n"
+               "    TjeNetplayModalPush();\n"
+               "    map_number = 0;")
+        if old not in src:
+            raise RuntimeError("map screen entry pattern not found")
+        src = src.replace(old, new, 1)
+        tail_old = ("    } else\n"
+                    "        ShowShipPieces(-1, player);\n"
+                    "    gMode2RegSoftcopy |= 0x40;\n"
+                    "    tje_hw_vdp_ctrl_word(VDP_MODE2_REGISTER | gMode2RegSoftcopy);\n"
+                    "    EnableBlankingGraphics();\n"
+                    "}")
+        tail_new = ("    } else\n"
+                    "        ShowShipPieces(-1, player);\n"
+                    "    gMode2RegSoftcopy |= 0x40;\n"
+                    "    tje_hw_vdp_ctrl_word(VDP_MODE2_REGISTER | gMode2RegSoftcopy);\n"
+                    "    EnableBlankingGraphics();\n"
+                    "    TjeNetplayModalPop();\n"
+                    "}")
+        if tail_old not in src:
+            raise RuntimeError("map screen exit pattern not found")
+        src = src.replace(tail_old, tail_new, 1)
         old = ("    while (!((buttons = ReadMappedPlayerInput(player)) & INPUT_ACTION_MASK))\n"
                "        DrawMapCharacters(sprites);")
         new = ("    while (!((buttons = ReadMappedPlayerInput(player)) & INPUT_ACTION_MASK)) {\n"
@@ -324,6 +434,110 @@ def patch_common(rel: str, src: str) -> str:
                           "    for (;;) {\n        tje_native_wait_frame();\n        if (!reset_selected", 1)
         src = src.replace("        for (;;) {\n            first_input =",
                           "        for (;;) {\n            tje_native_wait_frame();\n            first_input =", 1)
+        # In netplay single-view mode keep the gameplay view frame active and
+        # draw the pause box in both viewport sprite chains (centered using the
+        # primary camera in entity_sprite_rendering.c) instead of falling back
+        # to the split-screen layout.
+        old = ("        if (gSplitScreenEnabled) {\n"
+               "            if (player_number == PLAYER_TOEJAM)\n"
+               "                object->height = 168;\n"
+               "            else {\n"
+               "                object->height = 168;\n"
+               "                object->level = gPlayer2MapLevel;\n"
+               "                object->x = gCamera2PendingX + 160;\n"
+               "                object->y = gCamera2PendingY + 225;\n"
+               "                viewport = VIEWPORT_SECONDARY;\n"
+               "                viewport_mask = ENTITY_SECONDARY_VIEW;\n"
+               "            }\n"
+               "        } else\n"
+               "            object->height = 112;")
+        new = ("        if (gSplitScreenEnabled && !tje_hw_netplay_full_view()) {\n"
+               "            if (player_number == PLAYER_TOEJAM)\n"
+               "                object->height = 168;\n"
+               "            else {\n"
+               "                object->height = 168;\n"
+               "                object->level = gPlayer2MapLevel;\n"
+               "                object->x = gCamera2PendingX + 160;\n"
+               "                object->y = gCamera2PendingY + 225;\n"
+               "                viewport = VIEWPORT_SECONDARY;\n"
+               "                viewport_mask = ENTITY_SECONDARY_VIEW;\n"
+               "            }\n"
+               "        } else if (gSplitScreenEnabled) {\n"
+               "            object->height = 168;\n"
+               "            object->behavior_flags |= 0x02;\n"
+               "        } else\n"
+               "            object->height = 112;")
+        if old not in src:
+            raise RuntimeError("pause setup pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("        AllocateEntityViewportSprites(object, viewport);\n"
+               "        while (!(object->draw_flags & viewport_mask)) {\n"
+               "            EntityReleaseOneByPriority();\n"
+               "            AllocateEntityViewportSprites(object, viewport);\n"
+               "        }")
+        new = ("        AllocateEntityViewportSprites(object, viewport);\n"
+               "        while (!(object->draw_flags & viewport_mask)) {\n"
+               "            EntityReleaseOneByPriority();\n"
+               "            AllocateEntityViewportSprites(object, viewport);\n"
+               "        }\n"
+               "        if (object->behavior_flags & 0x02) {\n"
+               "            AllocateEntityViewportSprites(object, VIEWPORT_SECONDARY);\n"
+               "            while (!(object->draw_flags & ENTITY_SECONDARY_VIEW)) {\n"
+               "                EntityReleaseOneByPriority();\n"
+               "                AllocateEntityViewportSprites(object, VIEWPORT_SECONDARY);\n"
+               "            }\n"
+               "        }")
+        if old not in src:
+            raise RuntimeError("pause sprite allocation pattern not found")
+        src = src.replace(old, new, 1)
+
+    if rel == "src/ship/ship_screen_and_collection.c":
+        old = ("void ShowShipPieces(selected_piece, player_number)\n"
+               "short selected_piece, player_number;\n"
+               "{\n"
+               "    unsigned short base_tile = 129;\n"
+               "    short sprite_number = 0;\n"
+               "    short ship_number, tile_offset, part_number;\n"
+               "    short pass;\n"
+               "    struct render_frame **frames;\n"
+               "    struct hardware_sprite sprites[50];\n"
+               "    struct render_piece *part;\n"
+               "    char (*levels)[10];\n"
+               "    struct render_frame *frame;\n"
+               "    char format;\n"
+               "    short tiles;\n"
+               "    char sprite_size;\n\n"
+               "    levels = &gShipPieceLevelAssignments;")
+        new = ("void ShowShipPieces(selected_piece, player_number)\n"
+               "short selected_piece, player_number;\n"
+               "{\n"
+               "    unsigned short base_tile = 129;\n"
+               "    short sprite_number = 0;\n"
+               "    short ship_number, tile_offset, part_number;\n"
+               "    short pass;\n"
+               "    struct render_frame **frames;\n"
+               "    struct hardware_sprite sprites[50];\n"
+               "    struct render_piece *part;\n"
+               "    char (*levels)[10];\n"
+               "    struct render_frame *frame;\n"
+               "    char format;\n"
+               "    short tiles;\n"
+               "    char sprite_size;\n\n"
+               "    TjeNetplayModalPush();\n"
+               "    levels = &gShipPieceLevelAssignments;")
+        if old not in src:
+            raise RuntimeError("ship screen entry pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("    } else\n"
+               "        PlayShipCompletionSequence(player_number);\n"
+               "}")
+        new = ("    } else\n"
+               "        PlayShipCompletionSequence(player_number);\n"
+               "    TjeNetplayModalPop();\n"
+               "}")
+        if old not in src:
+            raise RuntimeError("ship screen exit pattern not found")
+        src = src.replace(old, new, 1)
 
     if rel == "src/sprites/entity_visibility.c":
         old = ("    short relative_x, relative_y, viewport_height, viewport_width;\n\n"
@@ -346,7 +560,7 @@ def patch_common(rel: str, src: str) -> str:
         old = ("    if (entity->width + relative_x + extra_x >= 0 &&\n"
                "        viewport_width + extra_x >= relative_x - entity->width &&\n"
                "        relative_y + 10 > 0 &&")
-        new = ("    if (gSplitScreenEnabled && tje_hw_side_by_side_split()) {\n"
+        new = ("    if (gSplitScreenEnabled && (tje_hw_side_by_side_split() || tje_hw_netplay_full_view())) {\n"
                "        relative_y += 56;\n"
                "        viewport_height = 224;\n"
                "    }\n"
@@ -355,6 +569,27 @@ def patch_common(rel: str, src: str) -> str:
                "        relative_y + 10 > 0 &&")
         if old not in src:
             raise RuntimeError("side-by-side entity visibility setup not found")
+        src = src.replace(old, new, 1)
+        # Solo netplay full-screen views show both player characters in either
+        # player's viewport; normal split-screen keeps each player confined to
+        # its own viewport chain.
+        old = ("            if (entity_number == PLAYER_TOEJAM && (entity->draw_flags & ENTITY_SECONDARY_VIEW))\n"
+               "                ReleaseEntityViewportSprites(entity, VIEWPORT_SECONDARY);\n"
+               "            if (entity_number != PLAYER_EARL || !(entity->draw_flags & ENTITY_SECONDARY_VIEW)) {")
+        new = ("            if (!tje_hw_netplay_full_view() && entity_number == PLAYER_TOEJAM && (entity->draw_flags & ENTITY_SECONDARY_VIEW))\n"
+               "                ReleaseEntityViewportSprites(entity, VIEWPORT_SECONDARY);\n"
+               "            if (tje_hw_netplay_full_view() || entity_number != PLAYER_EARL || !(entity->draw_flags & ENTITY_SECONDARY_VIEW)) {")
+        if old not in src:
+            raise RuntimeError("primary viewport player exclusion pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("            if (entity_number == PLAYER_EARL && (entity->draw_flags & ENTITY_PRIMARY_VIEW))\n"
+               "                ReleaseEntityViewportSprites(entity, VIEWPORT_PRIMARY);\n"
+               "            if (entity_number != PLAYER_TOEJAM || !(entity->draw_flags & ENTITY_PRIMARY_VIEW)) {")
+        new = ("            if (!tje_hw_netplay_full_view() && entity_number == PLAYER_EARL && (entity->draw_flags & ENTITY_PRIMARY_VIEW))\n"
+               "                ReleaseEntityViewportSprites(entity, VIEWPORT_PRIMARY);\n"
+               "            if (tje_hw_netplay_full_view() || entity_number != PLAYER_TOEJAM || !(entity->draw_flags & ENTITY_PRIMARY_VIEW)) {")
+        if old not in src:
+            raise RuntimeError("secondary viewport player exclusion pattern not found")
         src = src.replace(old, new, 1)
 
     if rel == "src/presents/item_updates.c":
@@ -389,7 +624,7 @@ def patch_common(rel: str, src: str) -> str:
         old = ("        second_y = item->y - gCamera2PendingY;\n"
                "        if (item->kind != ITEM_UNUSED &&\n")
         new = ("        second_y = item->y - gCamera2PendingY;\n"
-               "        side_y = (gSplitScreenEnabled && tje_hw_side_by_side_split()) ? 56 : 0;\n"
+               "        side_y = (gSplitScreenEnabled && (tje_hw_side_by_side_split() || tje_hw_netplay_full_view())) ? 56 : 0;\n"
                "        if (item->kind != ITEM_UNUSED &&\n")
         if old not in src:
             raise RuntimeError("side-by-side item visibility setup not found")
@@ -444,7 +679,7 @@ def patch_common(rel: str, src: str) -> str:
                "         earl_screen_x + 20 + extra_x > 0 && earl_screen_x < 340 + extra_x &&\n"
                "         earl_screen_y + 20 > 0 && earl_screen_y < 132)) {")
         new = ("    earl_screen_y = telephone->y - gCamera2PendingY;\n"
-               "    side_y = (gSplitScreenEnabled && tje_hw_side_by_side_split()) ? 56 : 0;\n"
+               "    side_y = (gSplitScreenEnabled && (tje_hw_side_by_side_split() || tje_hw_netplay_full_view())) ? 56 : 0;\n"
                "    if ((telephone->level == gPlayer1MapLevel && screen_x + 20 + extra_x > 0 &&\n"
                "         screen_x < 340 + extra_x && screen_y + side_y + 20 > 0 && screen_y + side_y < 244) ||\n"
                "        (telephone->level == gPlayer2MapLevel && gSplitScreenEnabled &&\n"
@@ -467,6 +702,22 @@ def patch_common(rel: str, src: str) -> str:
         new = "    short primary_sprites[VIEWPORT_SPRITE_SLOT_COUNT], secondary_sprites[VIEWPORT_SPRITE_SLOT_COUNT];"
         if old not in src:
             raise RuntimeError("viewport sprite link arrays pattern not found")
+        src = src.replace(old, new, 1)
+        # Netplay solo pause boxes share one entity across both viewports and
+        # stay centered in each peer's local view relative to the primary camera.
+        old = ("        if (entity->draw_flags & ENTITY_SECONDARY_VIEW) {\n"
+               "            screen_x = entity->x + 128 - gCamera2PendingX;\n"
+               "            screen_y = entity->y + 240 - gCamera2PendingY;")
+        new = ("        if (entity->draw_flags & ENTITY_SECONDARY_VIEW) {\n"
+               "            if (entity->behavior_flags & 0x02) {\n"
+               "                screen_x = entity->x + 128 - gCamera1PendingX;\n"
+               "                screen_y = entity->y + 240 - gCamera1PendingY;\n"
+               "            } else {\n"
+               "                screen_x = entity->x + 128 - gCamera2PendingX;\n"
+               "                screen_y = entity->y + 240 - gCamera2PendingY;\n"
+               "            }")
+        if old not in src:
+            raise RuntimeError("secondary sprite position pattern not found")
         src = src.replace(old, new, 1)
 
     if rel == "src/cutscenes/sega_logo.c":

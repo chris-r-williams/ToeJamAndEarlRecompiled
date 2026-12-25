@@ -52,6 +52,16 @@ void TjeSetSideSplitWipeInset(int inset);
 void tje_hw_set_scene_widescreen(int mode);
 int tje_hw_scene_widescreen_enabled(void);
 
+/* Netplay single-view mode (splitscreen toggle off): each peer renders one
+ * full-screen viewport for its own player, with a shared-style two-player HUD.
+ * Falls back to the normal two-player screen during blocking/global states. */
+int tje_hw_netplay_solo_view(void);
+int tje_hw_netplay_full_view(void);
+int tje_hw_netplay_solo_hud(void);
+void TjeNetplayModalPush(void);
+void TjeNetplayModalPop(void);
+void TjeNetplayHudTick(void);
+
 /* Cooperative frame boundary (calls VBlank/HBlank/audio/render and yields to host). */
 void tje_native_wait_frame(void);
 

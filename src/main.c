@@ -241,6 +241,7 @@ static bool start_game_core(App *app, char *err, size_t errlen)
     }
     tje_core_set_volume(app->core, app->cfg.volume);
     tje_core_set_widescreen(app->core, false);
+    tje_core_set_display_netplay_view(app->core, false, 0);
     app->have_frame = false;
     app->last_w = app->last_h = 0;
     return true;
@@ -293,6 +294,9 @@ static void netplay_run_core_frame(App *app, uint16_t host_pad, uint16_t join_pa
         return;
     tje_core_set_display_widescreen(app->core, app->cfg.widescreen);
     tje_core_set_display_side_by_side(app->core, app->cfg.side_by_side_split);
+    tje_core_set_display_netplay_view(app->core,
+        app->netplay_active && app->net && !app->cfg.netplay_split_screen,
+        (app->net && tje_net_mode(app->net) == TJE_NET_JOIN) ? 1 : 0);
     tje_core_set_widescreen(app->core, app->cfg.widescreen && is_in_gameplay(app->core));
     tje_core_set_pad(app->core, 0, host_pad);
     tje_core_set_pad(app->core, 1, join_pad);
@@ -505,7 +509,8 @@ static bool lobby_start(App *app, char *err, size_t errlen)
     if (!tje_net_open(app->net, app->cfg.netplay_mode, app->cfg.netplay_ip,
                       app->cfg.netplay_port, app->rom.sha1,
                       app->cfg.widescreen ? 1 : 0,
-                      app->cfg.side_by_side_split ? 1 : 0, err, errlen)) {
+                      app->cfg.side_by_side_split ? 1 : 0,
+                      app->cfg.netplay_split_screen ? 1 : 0, err, errlen)) {
         tje_net_destroy(app->net);
         app->net = NULL;
         stop_game(app);
@@ -525,6 +530,7 @@ static void begin_play_state(App *app)
     if (app->netplay_active) {
         int host_wide = tje_net_session_widescreen(app->net);
         int host_side = tje_net_session_side_by_side(app->net);
+        int host_split = tje_net_session_netplay_split(app->net);
         bool changed = false;
         if (host_wide >= 0 && app->cfg.widescreen != (host_wide != 0)) {
             app->cfg.widescreen = host_wide != 0;
@@ -532,6 +538,10 @@ static void begin_play_state(App *app)
         }
         if (host_side >= 0 && app->cfg.side_by_side_split != (host_side != 0)) {
             app->cfg.side_by_side_split = host_side != 0;
+            changed = true;
+        }
+        if (host_split >= 0 && app->cfg.netplay_split_screen != (host_split != 0)) {
+            app->cfg.netplay_split_screen = host_split != 0;
             changed = true;
         }
         if (changed)
@@ -543,6 +553,9 @@ static void begin_play_state(App *app)
     }
     tje_core_reset_audio(app->core);
     tje_core_set_volume(app->core, app->cfg.volume);
+    tje_core_set_display_netplay_view(app->core,
+        app->netplay_active && app->net && !app->cfg.netplay_split_screen,
+        (app->net && tje_net_mode(app->net) == TJE_NET_JOIN) ? 1 : 0);
     if (app->netplay_active && app->core && app->net) {
         char err[256] = "";
         if (!tje_core_snapshot_save(app->core, 0, 0, err, sizeof(err))) {
@@ -912,7 +925,8 @@ static void test_mode_run(App *app)
         if (!app->net || !tje_net_open(app->net, app->cfg.netplay_mode, app->cfg.netplay_ip,
                                        app->cfg.netplay_port, app->rom.sha1,
                                        app->cfg.widescreen ? 1 : 0,
-                                       app->cfg.side_by_side_split ? 1 : 0, err, sizeof(err))) {
+                                       app->cfg.side_by_side_split ? 1 : 0,
+                                       app->cfg.netplay_split_screen ? 1 : 0, err, sizeof(err))) {
             fprintf(stderr, "netplay open failed: %s\n", err);
             app->quit = true;
             return;
@@ -979,8 +993,9 @@ static void test_mode_run(App *app)
         lost = lost || tje_net_connection_lost(app->net);
         desync = tje_net_desynced(app->net, NULL);
         char tagbuf[128];
-        snprintf(tagbuf, sizeof(tagbuf), "netplay=%s rollbacks=%u predicted=%u",
+        snprintf(tagbuf, sizeof(tagbuf), "netplay=%s split=%d rollbacks=%u predicted=%u",
                  app->cfg.netplay_mode == TJE_NET_HOST ? "host" : "join",
+                 app->cfg.netplay_split_screen ? 1 : 0,
                  tje_net_rollback_count(app->net), tje_net_predicted_frames(app->net));
         capture_core_frame(app);
         test_mode_finish(app, executed, tagbuf, lost, desync);
@@ -1043,6 +1058,7 @@ static void print_usage(void)
            "  --fullscreen         Start fullscreen\n"
            "  --volume 0-100       Audio volume\n"
            "  --netplay off|host|join  Netplay mode\n"
+           "  --netplay-split 0|1  Netplay split-screen (default 0: per-player view)\n"
            "  --connect IP         Host IP for --netplay join\n"
            "  --port N             UDP port for netplay\n"
            "  --launch             Skip the launcher and start immediately\n"
@@ -1126,6 +1142,7 @@ int main(int argc, char **argv)
             else app->cfg.netplay_mode = TJE_NET_OFFLINE;
             app->cli_override = true;
         }
+        else if (!strcmp(a, "--netplay-split") && i + 1 < argc) { app->cfg.netplay_split_screen = atoi(argv[++i]) != 0; app->cli_override = true; }
         else if (!strcmp(a, "--connect") && i + 1 < argc) { snprintf(app->cfg.netplay_ip, sizeof(app->cfg.netplay_ip), "%s", argv[++i]); app->cli_override = true; }
         else if (!strcmp(a, "--port") && i + 1 < argc) { app->cfg.netplay_port = atoi(argv[++i]); app->cli_override = true; }
         else if (!strcmp(a, "--frames") && i + 1 < argc) { app->test_frames = atoi(argv[++i]); app->test_mode = true; app->auto_launch = true; }

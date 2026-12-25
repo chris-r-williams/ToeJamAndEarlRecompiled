@@ -28,6 +28,7 @@ typedef struct TjeConfig {
     float volume;
     bool show_fps;
     int netplay_mode; /* 0 offline, 1 host, 2 join */
+    bool netplay_split_screen; /* netplay: true = normal two-player screen, false = per-player single view */
     char netplay_ip[64];
     int netplay_port;
     char browse_dir[1024];
