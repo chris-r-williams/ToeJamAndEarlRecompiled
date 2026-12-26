@@ -1,6 +1,8 @@
 /* Native Mode 5 VDP state, renderer and widescreen terrain extension. */
 #include "tje_native_internal.h"
 #include "tje_native_hw.h"
+#include "ram_player.h"
+#include "ram_ui.h"
 #include <string.h>
 
 TjeVdp tje_vdp;
@@ -10,6 +12,12 @@ static int g_display_side_by_side;
 static int g_side_wipe_inset;
 static int g_netplay_solo_view;
 static int g_netplay_view_player;
+
+/* Side-by-side inventory overlays: mark inventory display sprites so the two
+ * world views skip them while the window overlay draws only them. */
+static uint8_t g_inv_sprite_skip[TJE_SAT_RECORDS];
+static uint8_t g_inv_overlay_sprite[2][TJE_SAT_RECORDS];
+static int g_inv_overlay_active;
 
 /* Reserved high bytes of the otherwise-unused native Z80 RAM mirror keep the
  * netplay modal depth and previous HUD layout in the serialized VDP state so
@@ -629,9 +637,54 @@ static int side_hud_slot_owner(int idx)
     return 0;
 }
 
+static void build_inventory_sprite_filters(void)
+{
+    int p, e, k, idx;
+    memset(g_inv_sprite_skip, 0, sizeof(g_inv_sprite_skip));
+    memset(g_inv_overlay_sprite, 0, sizeof(g_inv_overlay_sprite));
+    g_inv_overlay_active = 0;
+    if (!g_display_side_by_side)
+        return;
+    for (p = 0; p < 2; ++p) {
+        int first;
+        if (!gPlayerInventoryOpen[p])
+            continue;
+        g_inv_overlay_active = 1;
+        first = p == 0 ? INVENTORY_SELECTOR_TOEJAM : INVENTORY_SELECTOR_EARL;
+        for (e = first; e < first + 7; ++e) {
+            struct object_state *obj = &gPlayerInfo[e];
+            if (!(obj->draw_flags & ENTITY_ACTIVE))
+                continue;
+            for (k = 0; k < obj->sprite_count && k < ENTITY_SPRITES_PER_VIEW; ++k) {
+                if (obj->draw_flags & ENTITY_PRIMARY_VIEW) {
+                    idx = (unsigned char)obj->primary_sprites[k];
+                    if (idx > 0 && idx < TJE_SAT_RECORDS) {
+                        g_inv_sprite_skip[idx] = 1;
+                        g_inv_overlay_sprite[p][idx] = 1;
+                    }
+                }
+                if (obj->draw_flags & ENTITY_SECONDARY_VIEW) {
+                    idx = (unsigned char)obj->secondary_sprites[k];
+                    if (idx > 0 && idx < TJE_SAT_RECORDS) {
+                        g_inv_sprite_skip[idx] = 1;
+                        g_inv_overlay_sprite[p][idx] = 1;
+                    }
+                }
+            }
+        }
+        for (idx = 11; idx <= 22; ++idx) {
+            if (side_hud_slot_owner(idx) == p + 1) {
+                g_inv_sprite_skip[idx] = 1;
+                g_inv_overlay_sprite[p][idx] = 1;
+            }
+        }
+    }
+}
+
 static void render_sprites_line(int line, int x_min, int x_max, int split_hud,
                                 int side_view, int side_left, int side_right,
-                                int solo_view, int solo_player)
+                                int solo_view, int solo_player,
+                                const uint8_t *skip_mask, const uint8_t *only_mask)
 {
     memset(line_spr, 0, sizeof(line_spr));
     memset(line_hud, 0, sizeof(line_hud));
@@ -650,6 +703,10 @@ static void render_sprites_line(int line, int x_min, int x_max, int split_hud,
         int rel = line + 128 - y;
         int skip = 0;
         int x_override = -1;
+        if (skip_mask && idx < TJE_SAT_RECORDS && skip_mask[idx])
+            skip = 1;
+        if (only_mask && idx < TJE_SAT_RECORDS && !only_mask[idx])
+            skip = 1;
         if (idx >= 1 && idx <= 10 && g_display_side_by_side &&
             (side_view || tje_vdp.split_transition >= 1)) {
             skip = 1;
@@ -784,6 +841,8 @@ typedef struct {
     int scroll_x_a, scroll_y_a, scroll_x_b, scroll_y_b;
     int side_view, side_left, side_right;
     int solo_view, solo_player;
+    const uint8_t *sprite_skip;
+    const uint8_t *sprite_only;
     int dst_x;
     int force_black;
     int no_window;
@@ -897,7 +956,9 @@ static void render_scanline(int line, int x_min, int width, int wide, int hud_ov
                         opt ? opt->side_left : 0,
                         opt ? opt->side_right : 0,
                         opt ? opt->solo_view : 0,
-                        opt ? opt->solo_player : 0);
+                        opt ? opt->solo_player : 0,
+                        opt ? opt->sprite_skip : NULL,
+                        opt ? opt->sprite_only : NULL);
     uint16_t *dst = &tje_vdp.frame[(size_t)line * (size_t)tje_vdp.frame_w + (size_t)dst_x];
     for (int x = 0; x < width; ++x) {
         uint8_t bg = line_bg[x];
@@ -1102,8 +1163,6 @@ static int side_gameplay_render_active(void)
         return 0;
     if (tje_vdp_window_fullscreen())
         return 0;
-    if (gPlayerInventoryOpen[0] || gPlayerInventoryOpen[1])
-        return 0;
     if (lvl1 < 1 || lvl1 > 25 || lvl2 < 1 || lvl2 > 25)
         return 0;
     return 1;
@@ -1190,6 +1249,7 @@ static void render_side_gameplay(int wide)
         o.side_view = 1;
         o.side_left = left;
         o.side_right = right;
+        o.sprite_skip = g_inv_overlay_active ? g_inv_sprite_skip : NULL;
         o.dst_x = 0;
         o.no_window = 1;
         render_scanline(row, left, half, wide, 0, &o);
@@ -1208,15 +1268,120 @@ static void render_side_gameplay(int wide)
         o.side_view = 2;
         o.side_left = left;
         o.side_right = right;
+        o.sprite_skip = g_inv_overlay_active ? g_inv_sprite_skip : NULL;
         o.dst_x = half;
         o.no_window = 1;
         render_scanline(row, left, half, wide, 0, &o);
     }
     sat[23u * 8u + 3u] = saved23;
     sat[24u * 8u + 3u] = saved24;
-    draw_vertical_divider(width);
 }
 
+#define INV_PANEL_W 216
+#define INV_PANEL_H 120
+#define INV_PANEL_BASE_ROW_P2 16
+
+/* Narrow inventory-style panel geometry for side-by-side split screen.
+ * The game writes a 27x15 tile panel; widescreen shows it at 1:1 in each
+ * player's own half (27 columns = 216px, with the 8px central divider drawn
+ * over the inner border column), while 4:3 scales it horizontally to the
+ * 160px half-width so it still fits entirely inside that player's viewport. */
+static void inventory_panel_rect(int width, int player, int *x0, int *w, int *y0)
+{
+    if (width == TJE_WIDE_W) {
+        *x0 = player == 0 ? 0 : width - INV_PANEL_W;
+        *w = INV_PANEL_W;
+    } else {
+        *x0 = player == 0 ? 0 : width / 2;
+        *w = width / 2;
+    }
+    *y0 = player == 0 ? 0 : 104;
+}
+
+static void draw_inventory_window_background(int width, int player, int x0, int w, int y0)
+{
+    int base_row = player == 0 ? 0 : INV_PANEL_BASE_ROW_P2;
+    uint32_t ntwb = (uint32_t)(tje_vdp.regs[3] << 10) & 0xF000u;
+    for (int dy = 0; dy < INV_PANEL_H; ++dy) {
+        int sy = y0 + dy;
+        int row = base_row + (dy >> 3);
+        int ty = dy & 7;
+        uint16_t *dst;
+        if (sy < 0 || sy >= TJE_SCREEN_H)
+            continue;
+        dst = &tje_vdp.frame[(size_t)sy * (size_t)tje_vdp.frame_w];
+        for (int dx = 0; dx < w; ++dx) {
+            int lx = (w == INV_PANEL_W) ? dx : (dx * INV_PANEL_W) / w;
+            int col = lx >> 3;
+            int tx = lx & 7;
+            int sx = x0 + dx;
+            uint16_t attr;
+            uint32_t palette, vflip, hflip, tile, py, px, pat, color;
+            uint8_t b, pix;
+            if (sx < 0 || sx >= width)
+                continue;
+            attr = rd16(&tje_vdp.vram[(ntwb + (uint32_t)row * 128u +
+                                      (uint32_t)col * 2u) & 0xFFFFu]);
+            palette = (attr >> 13) & 3u;
+            vflip = (attr >> 12) & 1u;
+            hflip = (attr >> 11) & 1u;
+            tile = attr & 0x07FFu;
+            py = (uint32_t)ty;
+            px = (uint32_t)tx;
+            if (vflip)
+                py = 7u - py;
+            if (hflip)
+                px = 7u - px;
+            pat = ((tile << 5) + (py << 2) + (px >> 1)) & 0xFFFFu;
+            b = tje_vdp.vram[pat];
+            color = (px & 1u) ? (b & 0x0F) : (b >> 4);
+            if (!color)
+                continue;
+            pix = (uint8_t)(((attr & 0x8000u) ? 0x40u : 0u) |
+                            (palette << 4) | color);
+            dst[sx] = pixel_out[pix];
+        }
+    }
+}
+
+static void render_inventory_overlay(int wide, int player)
+{
+    int width = wide ? TJE_WIDE_W : TJE_SCREEN_W;
+    int x0, w, y0;
+    uint8_t *sat = tje_vdp.sat_shadow;
+    uint8_t saved23 = sat[23u * 8u + 3u];
+    uint8_t saved24 = sat[24u * 8u + 3u];
+
+    inventory_panel_rect(width, player, &x0, &w, &y0);
+    draw_inventory_window_background(width, player, x0, w, y0);
+    if (player == 0) {
+        sat[23u * 8u + 3u] = gPrimaryViewportUploadedLink;
+        sat[24u * 8u + 3u] = 127;
+    } else {
+        sat[23u * 8u + 3u] = 24;
+        sat[24u * 8u + 3u] = gSecondaryViewportUploadedLink;
+    }
+    for (int dy = 0; dy < INV_PANEL_H; ++dy) {
+        int sy = y0 + dy;
+        uint16_t *dst;
+        if (sy < 0 || sy >= TJE_SCREEN_H)
+            continue;
+        dst = &tje_vdp.frame[(size_t)sy * (size_t)tje_vdp.frame_w];
+        render_sprites_line(sy, 0, INV_PANEL_W, 0, 0, 0, 0, 0, 0,
+                            NULL, g_inv_overlay_sprite[player]);
+        for (int dx = 0; dx < w; ++dx) {
+            int lx = (w == INV_PANEL_W) ? dx : (dx * INV_PANEL_W) / w;
+            int sx = x0 + dx;
+            uint8_t px = line_spr[lx];
+            if (sx < 0 || sx >= width)
+                continue;
+            if (px & 0x80u)
+                dst[sx] = pixel_out[0x80u | (px & 0x3Fu)];
+        }
+    }
+    sat[23u * 8u + 3u] = saved23;
+    sat[24u * 8u + 3u] = saved24;
+}
 /* Netplay solo view: render the local player's full-screen single-player-like
  * viewport from the split-screen camera/plane data, with the combined
  * two-player HUD overlaid across the center bottom. */
@@ -1263,6 +1428,7 @@ void tje_vdp_render_frame(int widescreen)
     int x_min = wide ? -TJE_WIDE_EXTRA : 0;
     int scene_mode = tje_native_scene_widescreen();
     int side_cfg = g_display_side_by_side != 0;
+    build_inventory_sprite_filters();
     int side_wipe = side_cfg && tje_vdp.split_transition == 1;
     int side_move = side_cfg && tje_vdp.split_transition == 2;
     int solo_render = g_netplay_solo_view && tje_hw_netplay_full_view() &&
@@ -1304,6 +1470,13 @@ void tje_vdp_render_frame(int widescreen)
     }
     if (side_gameplay) {
         render_side_gameplay(wide);
+        if (g_inv_overlay_active) {
+            if (gPlayerInventoryOpen[0])
+                render_inventory_overlay(wide, 0);
+            if (gPlayerInventoryOpen[1])
+                render_inventory_overlay(wide, 1);
+        }
+        draw_vertical_divider(wide ? TJE_WIDE_W : TJE_SCREEN_W);
         return;
     }
 

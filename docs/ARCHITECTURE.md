@@ -105,8 +105,10 @@ and writes transformed sources to `build/native/game/`. The transform:
 4. Applies small portability fixes for paths where the 68000 happened to read harmless memory
    instead of avoiding a NULL pointer (for example, unpositioned intro sprite parts).
 5. Injects the side-by-side split-screen hooks: vertical wipe steps in `split_screen_wipe.c`,
-   side-specific character-move targets in `split_views.c`, and full-height vertical visibility
-   adjustments in `entity_visibility.c`, `item_updates.c` and `telephone.c`.
+   side-specific character-move targets in `split_views.c`, full-height vertical visibility
+   adjustments in `entity_visibility.c`, `item_updates.c` and `telephone.c`, and inventory
+   world-sprite/camera preservation in `inventory.c`/`entity_sprite_rendering.c` so window
+   overlays can be composited while both split views remain live.
 6. Injects the netplay solo-view hooks: forced split-screen camera state when the netplay
    split-screen toggle is off, forced camera recentering on view-mode refresh events,
    full-height visibility for both viewports, both player entities in both viewport chains,
@@ -227,12 +229,22 @@ game, but presents it with modern full-frame compositing rather than scanline in
   left/right masking in 8px steps (`TjeSetSideSplitWipeInset`). The game-side hooks injected by
   `tools/prepare_native_game.py` adapt `split_screen_wipe.c` steps to the vertical view width,
   `split_views.c` target positions, and entity/item/telephone vertical culling to the full-height
-  shifted views. Side-by-side intentionally falls back to the original top/bottom renderer for
-  map, inventory/window overlays, elevator rides, non-gameplay scenes, cutscenes and the final
-  level (scene mode 8).
+  shifted views. In side-by-side split-screen, inventory/mail-order/identify windows do not
+  switch layouts: the game keeps both players' world cameras/sprites alive and draws a narrow
+  27×15-tile window panel (one present column, three visible rows, 16-slot scroll range, BUCKS
+  and POINTS stacked in the left box, rank/health/lives in the right box). The renderer maps
+  that panel into each player's own half-width viewport — P1 at top-left, P2 at bottom-right;
+  27 columns = 216px in widescreen (the 8px divider is drawn on top over the inner border
+  column) and horizontally scaled into the 160px half in 4:3 — so neither window overlaps the
+  other player's viewport. The opening player's inventory/HUD sprites are drawn with the panel
+  and filtered out of the side world views. Side-by-side still falls back to the original
+  top/bottom renderer for full-screen map, ship screens, elevator rides, non-gameplay scenes,
+  cutscenes and the final level (scene mode 8).
 - Top-screen inventory/present windows cover 320 pixels across the centered view; in widescreen
   the same 320-pixel panel is centered while terrain continues across both margins, and the
-  split viewport switch at line 112 keeps menu sprites above and gameplay sprites below.
+  split viewport switch at line 112 keeps menu sprites above and gameplay sprites below. In
+  side-by-side mode the narrow 27-column panel replaces that 40-column layout and is composited
+  into the player's own half as described above.
 - Full-screen game windows (main menu, map) use the window plane as the panel layer before
   sprites, preserving menu cursor and map rendering.
 - Widescreen terrain fill restates the decompiled `GetLevelMetatileTile`,

@@ -273,6 +273,281 @@ def patch_common(rel: str, src: str) -> str:
         src = src.replace(old, new, 1)
 
     if rel == "src/ui/inventory.c":
+        side_helpers = r"""/* Side-by-side narrow inventory window helpers. The window is 27 tile
+ * columns by 15 tile rows (216x120 virtual pixels); the native renderer maps
+ * that panel into each player's own half of the split screen (scaled
+ * horizontally for 4:3) so it never covers the other player's viewport. */
+int TjeSideInventoryActive()
+{
+    return gSplitScreenEnabled && tje_hw_side_by_side_split();
+}
+
+short TjeSideWindowBaseRow(player)
+short player;
+{
+    return player ? 16 : 0;
+}
+
+short TjeSideWindowScreenY(player)
+short player;
+{
+    return player ? 104 : 0;
+}
+
+long TjeSideWindowCmd(row, column)
+short row, column;
+{
+    return VRAM_WRITE(0xD000L + ((long)row << 7) + ((long)column << 1));
+}
+
+unsigned short TjeSideTemplateTile(row, col)
+short row, col;
+{
+    unsigned short tile = FontBackgroundByteMap[row][col];
+    if (tile & BYTEMAP_HORIZONTAL_FLIP)
+        tile |= VDP_TILE_HORIZONTAL_FLIP;
+    if (tile & BYTEMAP_VERTICAL_FLIP)
+        tile |= VDP_TILE_VERTICAL_FLIP;
+    tile &= BYTEMAP_FLIP_CLEAR_MASK;
+    return tile + 0x8580;
+}
+
+short TjeSideInventorySlot(player)
+short player;
+{
+    return gPlayerInventoryScrollRow[player] + gPlayerInventorySelectionRow[player];
+}
+
+short TjeSideTextTileCount(char *text)
+{
+    short count = 0;
+    while (*text) {
+        switch (*text++) {
+        case 2:
+        case 5:
+            count += 3;
+            break;
+        case 3:
+        case 4:
+        case 6:
+            count += 2;
+            break;
+        default:
+            count += 1;
+            break;
+        }
+    }
+    return count;
+}
+
+short TjeSideDecimalDigits(short value)
+{
+    short digits = 1;
+    if (value < 0)
+        value = -value;
+    while (value >= 10) {
+        value /= 10;
+        ++digits;
+    }
+    return digits;
+}
+
+void TjeSideDrawBackground(player)
+short player;
+{
+    short r, c, src, base;
+    unsigned short tile;
+
+    base = TjeSideWindowBaseRow(player);
+    for (r = 0; r < 15; ++r) {
+        for (c = 0; c < 27; ++c) {
+            tile = 0x8580;
+            if (r == 0) {
+                if (c == 26)
+                    tile = TjeSideTemplateTile(0, 39);
+                else
+                    tile = TjeSideTemplateTile(0, c);
+            } else if (r == 10) {
+                if (c == 0)
+                    src = 0;
+                else if (c == 26)
+                    src = 39;
+                else
+                    src = c;
+                tile = TjeSideTemplateTile(10, src);
+            } else if (r == 14) {
+                if (c == 0)
+                    src = 0;
+                else if (c == 26)
+                    src = 39;
+                else
+                    src = c;
+                tile = TjeSideTemplateTile(26, src);
+            } else if (c == 0) {
+                tile = TjeSideTemplateTile(r, 0);
+            } else if (c == 26) {
+                tile = TjeSideTemplateTile(r, 39);
+            } else if (r >= 11 && c == 9) {
+                tile = TjeSideTemplateTile(r, 9);
+            }
+            if (r == 11) {
+                if (player == 0 && c >= 12 && c <= 18)
+                    tile = TjeSideTemplateTile(11, c);
+                else if (player == 1 && c >= 13 && c <= 18)
+                    tile = TjeSideTemplateTile(24, c);
+            }
+            if (r == 12 && c >= 1 && c <= 5)
+                tile = TjeSideTemplateTile(12, c);
+            tje_hw_vdp_cmd(TjeSideWindowCmd(base + r, c));
+            tje_hw_vdp_data(tile);
+        }
+    }
+}
+
+void TjeSideDrawRank(player_number)
+short player_number;
+{
+    short base = TjeSideWindowBaseRow(player_number);
+    short i, start, tiles;
+    char *text;
+
+    if (player_number == PLAYER_TOEJAM)
+        text = RankCharsTable[gPlayerRank[PLAYER_TOEJAM]];
+    else
+        text = RankCharsTable[gPlayer2Rank];
+    tiles = TjeSideTextTileCount(text);
+    start = 26 - tiles;
+    if (start < 19)
+        start = 19;
+    tje_hw_vdp_cmd(TjeSideWindowCmd(base + 11, 19));
+    for (i = 0; i < 7; ++i)
+        tje_hw_vdp_data(0x8580);
+    tje_hw_vdp_cmd(TjeSideWindowCmd(base + 11, start));
+    TextWriteStringTiles(text);
+}
+
+void TjeSideDrawPoints(player_number)
+short player_number;
+{
+    short base = TjeSideWindowBaseRow(player_number);
+    short i, digits, label_col;
+    short points;
+
+    if (player_number == PLAYER_TOEJAM)
+        points = gPlayerPoints[PLAYER_TOEJAM];
+    else
+        points = gPlayerPoints[PLAYER_EARL];
+    digits = TjeSideDecimalDigits(points);
+    tje_hw_vdp_cmd(TjeSideWindowCmd(base + 13, 1));
+    for (i = 0; i < 8; ++i)
+        tje_hw_vdp_data(0x8580);
+    tje_hw_vdp_cmd(TjeSideWindowCmd(base + 13, 1));
+    TextWriteDecimalTiles(points);
+    if (digits <= 3) {
+        label_col = (digits == 1) ? 3 : 4;
+        tje_hw_vdp_cmd(TjeSideWindowCmd(base + 13, label_col));
+        for (i = 0; i < 5; ++i)
+            tje_hw_vdp_data(TjeSideTemplateTile(12, 34 + i));
+    }
+}
+"""
+        side_banner_helper = r"""void TjeSideDrawActionBanner(player_number, menu, already_blanked)
+short player_number, menu, already_blanked;
+{
+    short row, column, width, start, base_row;
+    unsigned short tile, base_tile;
+    unsigned char *map;
+
+    if (menu == INVENTORY_BANNER_OPEN) {
+        map = &InventoryCompactMapA[0][0];
+        width = 13;
+        base_tile = 0x8233;
+    } else if (menu == INVENTORY_BANNER_DROP) {
+        map = &InventoryCompactMapB[0][0];
+        width = 13;
+        base_tile = 0xe24e;
+    } else if (menu == INVENTORY_BANNER_MAIL_ORDER) {
+        map = &InventoryCompactMapC[0][0];
+        width = 11;
+        base_tile = 0x8267;
+    } else {
+        map = &InventoryCompactMapD[0][0];
+        width = 22;
+        base_tile = 0xc1cd;
+    }
+    base_row = TjeSideWindowBaseRow(player_number) + 1;
+    if (!already_blanked) {
+        WaitForVBlankWithGraphicsPaused();
+        DisableBlankingGraphics();
+    }
+    for (row = 0; row < 3; ++row) {
+        tje_hw_vdp_cmd(TjeSideWindowCmd(base_row + row, 1));
+        for (column = 1; column < 26; ++column)
+            tje_hw_vdp_data(0x8580);
+    }
+    start = (27 - width) / 2;
+    for (row = 0; row < 3; ++row) {
+        tje_hw_vdp_cmd(TjeSideWindowCmd(base_row + row, start));
+        for (column = 0; column < width; ++column) {
+            tile = map[row * width + column];
+            if (tile & BYTEMAP_HORIZONTAL_FLIP)
+                tile |= VDP_TILE_HORIZONTAL_FLIP;
+            tile &= ~(BYTEMAP_HORIZONTAL_FLIP | BYTEMAP_VERTICAL_FLIP);
+            tje_hw_vdp_data(base_tile + tile);
+        }
+    }
+    if (!already_blanked)
+        EnableBlankingGraphics();
+}
+
+"""
+        marker = "/* Select black or dark blue for the text background colour. */"
+        if marker not in src:
+            raise RuntimeError("inventory helper marker not found")
+        src = src.replace(marker, side_helpers + "\n" + marker, 1)
+        marker = "/* Draw one of four compact inventory banners and remember its selection. */"
+        if marker not in src:
+            raise RuntimeError("inventory banner marker not found")
+        src = src.replace(marker, side_banner_helper + marker, 1)
+        old = "    if (gInventoryRedrawPhase >= INVENTORY_REDRAW_BACKGROUND_LOWER) {\n        if (!gInventoryRedrawPlayer) {"
+        new = ("    if (gInventoryRedrawPhase >= INVENTORY_REDRAW_BACKGROUND_LOWER) {\n"
+               "        if (TjeSideInventoryActive()) {\n"
+               "            if (gInventoryRedrawPhase == INVENTORY_REDRAW_BACKGROUND_UPPER)\n"
+               "                TjeSideDrawBackground(gInventoryRedrawPlayer);\n"
+               "        } else {\n"
+               "        if (!gInventoryRedrawPlayer) {")
+        if old not in src:
+            raise RuntimeError("inventory background start pattern not found")
+        src = src.replace(old, new, 1)
+        old = "    } else if (gInventoryRedrawPhase == INVENTORY_REDRAW_STATS) {"
+        new = "        }\n    } else if (gInventoryRedrawPhase == INVENTORY_REDRAW_STATS) {"
+        if old not in src:
+            raise RuntimeError("inventory background end pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("    if (gSplitScreenEnabled) {\n"
+               "        EntityClearViewportSprites(viewport);\n"
+               "        player->behavior_flags |= ENTITY_PLAYER_SUPPRESSED;\n"
+               "        player->frame_duration = 0;\n"
+               "    }")
+        new = ("    if (gSplitScreenEnabled && !tje_hw_side_by_side_split()) {\n"
+               "        EntityClearViewportSprites(viewport);\n"
+               "        player->behavior_flags |= ENTITY_PLAYER_SUPPRESSED;\n"
+               "        player->frame_duration = 0;\n"
+               "    }")
+        if old not in src:
+            raise RuntimeError("inventory split-screen enter pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("void InventorySetCameraSuspension(suspend)\n"
+               "int suspend;\n"
+               "{\n")
+        new = ("void InventorySetCameraSuspension(suspend)\n"
+               "int suspend;\n"
+               "{\n"
+               "    if (tje_hw_side_by_side_split())\n"
+               "        return;\n")
+        if old not in src:
+            raise RuntimeError("inventory camera suspension pattern not found")
+        src = src.replace(old, new, 1)
         old = "    while (gInventoryRedrawPhase) {\n        if (!gPlayerInventoryOpen[player_number] && gInventoryRedrawPhase <= INVENTORY_REDRAW_STATS)"
         new = "    while (gInventoryRedrawPhase) {\n        tje_native_wait_frame();\n        if (!gPlayerInventoryOpen[player_number] && gInventoryRedrawPhase <= INVENTORY_REDRAW_STATS)"
         if old not in src:
@@ -284,6 +559,261 @@ def patch_common(rel: str, src: str) -> str:
         if old not in src:
             raise RuntimeError("inventory font DMA pattern not found")
         src = src.replace(old, new, 1)
+        # Side-by-side window layout branches.
+        old = ("    short column = 6;\n"
+               "    if (player_number == PLAYER_TOEJAM) {\n"
+               "        tje_hw_vdp_cmd(0x56000003L + (column << 17));")
+        new = ("    short column = 6;\n"
+               "    if (TjeSideInventoryActive()) {\n"
+               "        short row = TjeSideWindowBaseRow(player_number) + 12;\n"
+               "        tje_hw_vdp_cmd(TjeSideWindowCmd(row, 6));\n"
+               "        if (player_number == PLAYER_TOEJAM) {\n"
+               "            if (gPlayerBucks[PLAYER_TOEJAM] < 100)\n"
+               "                tje_hw_vdp_data(0x85b4);\n"
+               "            TextWriteDecimalTiles(gPlayerBucks[PLAYER_TOEJAM]);\n"
+               "            if (gPlayerBucks[PLAYER_TOEJAM] < 10)\n"
+               "                tje_hw_vdp_data(0x85b4);\n"
+               "        } else {\n"
+               "            if (gPlayerBucks[PLAYER_EARL] < 100)\n"
+               "                tje_hw_vdp_data(0x85b4);\n"
+               "            TextWriteDecimalTiles(gPlayerBucks[PLAYER_EARL]);\n"
+               "            if (gPlayerBucks[PLAYER_EARL] < 10)\n"
+               "                tje_hw_vdp_data(0x85b4);\n"
+               "        }\n"
+               "        return;\n"
+               "    }\n"
+               "    if (player_number == PLAYER_TOEJAM) {\n"
+               "        tje_hw_vdp_cmd(0x56000003L + (column << 17));")
+        if old not in src:
+            raise RuntimeError("inventory bucks pattern not found")
+        src = src.replace(old, new, 1)
+
+        old = ("void InventoryDrawPlayerStats(player_number)\n"
+               "short player_number;\n"
+               "{\n"
+               "    short column = 32;\n"
+               "    InventoryDrawBucks(player_number);")
+        new = ("void InventoryDrawPlayerStats(player_number)\n"
+               "short player_number;\n"
+               "{\n"
+               "    short column = 32;\n"
+               "    if (TjeSideInventoryActive()) {\n"
+               "        TjeSideDrawRank(player_number);\n"
+               "        InventoryDrawBucks(player_number);\n"
+               "        TjeSideDrawPoints(player_number);\n"
+               "        return;\n"
+               "    }\n"
+               "    InventoryDrawBucks(player_number);")
+        if old not in src:
+            raise RuntimeError("inventory stats pattern not found")
+        src = src.replace(old, new, 1)
+
+        old = ("    char exhausted = 0;\n"
+               "    struct object_state *selector;\n\n"
+               "    if (gPlayerInventoryOpen[player_number] != INVENTORY_MAIL_ORDER) {")
+        new = ("    char exhausted = 0;\n"
+               "    struct object_state *selector;\n\n"
+               "    if (TjeSideInventoryActive()) {\n"
+               "        if (gPlayerInventoryOpen[player_number] != INVENTORY_MAIL_ORDER) {\n"
+               "            while (gPlayerInventory[player_number][TjeSideInventorySlot(player_number)] == PRESENT_NONE) {\n"
+               "                if (gPlayerInventorySelectionRow[player_number] == 0) {\n"
+               "                    exhausted = 1;\n"
+               "                    break;\n"
+               "                }\n"
+               "                --gPlayerInventorySelectionRow[player_number];\n"
+               "            }\n"
+               "        }\n"
+               "        if (player_number == PLAYER_TOEJAM)\n"
+               "            selector = &gPlayer1InventorySelectorEntity;\n"
+               "        else\n"
+               "            selector = &gPlayer2InventorySelectorEntity;\n"
+               "        if (!exhausted) {\n"
+               "            selector->x = 7;\n"
+               "            selector->y = gPlayerInventorySelectionRow[player_number] * 16 + 63 + TjeSideWindowScreenY(player_number);\n"
+               "            selector->behavior_flags &= ~ENTITY_HIDDEN;\n"
+               "        } else\n"
+               "            selector->behavior_flags |= ENTITY_HIDDEN;\n"
+               "        return;\n"
+               "    }\n"
+               "    if (gPlayerInventoryOpen[player_number] != INVENTORY_MAIL_ORDER) {")
+        if old not in src:
+            raise RuntimeError("inventory selector pattern not found")
+        src = src.replace(old, new, 1)
+
+        # Dynamic selection index: one present wide is scrollRow + selectionRow.
+        old = ("    slot = (gPlayerInventoryScrollRow[player] + gPlayerInventorySelectionRow[player]) * 2 +\n"
+               "           gPlayerInventorySelectionColumn[player];")
+        new = ("    slot = TjeSideInventoryActive() ? TjeSideInventorySlot(player) :\n"
+               "           (gPlayerInventoryScrollRow[player] + gPlayerInventorySelectionRow[player]) * 2 +\n"
+               "           gPlayerInventorySelectionColumn[player];")
+        if src.count(old) != 4:
+            raise RuntimeError(f"inventory selection slot patterns found {src.count(old)}")
+        src = src.replace(old, new)
+
+        # Inventory movement: one column, taller scroll range and no left/right toggle in side mode.
+        old = ("                } else if (gPlayerProcessedInput[player_number] & INPUT_DOWN) {\n"
+               "                    if (gPlayerInventorySelectionRow[player_number] < 2)\n"
+               "                        ++gPlayerInventorySelectionRow[player_number];\n"
+               "                    else if (gPlayerInventoryOpen[player_number] != INVENTORY_MAIL_ORDER &&\n"
+               "                             gPlayerInventoryScrollRow[player_number] < 5 &&\n"
+               "                             gPlayerInventory[player_number][(gPlayerInventoryScrollRow[player_number] + 3) * 2] != PRESENT_NONE) {\n"
+               "                        ++gPlayerInventoryScrollRow[player_number];\n"
+               "                        InventoryRefreshContentsAndWait(player_number);\n"
+               "                    }\n"
+               "                } else if (gPlayerInventoryOpen[player_number] != INVENTORY_MAIL_ORDER)\n"
+               "                    gPlayerInventorySelectionColumn[player_number] ^= 1;")
+        new = ("                } else if (gPlayerProcessedInput[player_number] & INPUT_DOWN) {\n"
+               "                    if (gPlayerInventorySelectionRow[player_number] < 2)\n"
+               "                        ++gPlayerInventorySelectionRow[player_number];\n"
+               "                    else if (gPlayerInventoryOpen[player_number] != INVENTORY_MAIL_ORDER) {\n"
+               "                        if (TjeSideInventoryActive()) {\n"
+               "                            if (gPlayerInventoryScrollRow[player_number] < 13 &&\n"
+               "                                gPlayerInventory[player_number][gPlayerInventoryScrollRow[player_number] + 3] != PRESENT_NONE) {\n"
+               "                                ++gPlayerInventoryScrollRow[player_number];\n"
+               "                                InventoryRefreshContentsAndWait(player_number);\n"
+               "                            }\n"
+               "                        } else if (gPlayerInventoryScrollRow[player_number] < 5 &&\n"
+               "                                   gPlayerInventory[player_number][(gPlayerInventoryScrollRow[player_number] + 3) * 2] != PRESENT_NONE) {\n"
+               "                            ++gPlayerInventoryScrollRow[player_number];\n"
+               "                            InventoryRefreshContentsAndWait(player_number);\n"
+               "                        }\n"
+               "                    }\n"
+               "                } else if (gPlayerInventoryOpen[player_number] != INVENTORY_MAIL_ORDER &&\n"
+               "                           !TjeSideInventoryActive())\n"
+               "                    gPlayerInventorySelectionColumn[player_number] ^= 1;")
+        if old not in src:
+            raise RuntimeError("inventory movement pattern not found")
+        src = src.replace(old, new, 1)
+
+        # Side-by-side present list: one present wide, 3 visible rows, scrolls one slot at a time.
+        old = ("    short row, column, base_row, character;\n"
+               "    char present_number, present_sprite, *name;\n"
+               "    struct object_state *object;\n\n"
+               "    if (player_number == PLAYER_TOEJAM) {\n"
+               "        base_row = 5;\n"
+               "        object = gPlayer1InventoryItemEntities;")
+        new = ("    short row, column, base_row, character;\n"
+               "    char present_number, present_sprite, *name;\n"
+               "    struct object_state *object;\n\n"
+               "    if (TjeSideInventoryActive()) {\n"
+               "        short screen_y_base = TjeSideWindowScreenY(player_number);\n"
+               "        short base_tile_row = TjeSideWindowBaseRow(player_number) + 5;\n"
+               "        object = player_number == PLAYER_TOEJAM ? gPlayer1InventoryItemEntities : gPlayer2InventoryItemEntities;\n"
+               "        for (row = 0; row < 3; ++row) {\n"
+               "            struct object_state *item = &object[row];\n"
+               "            present_number = gPlayerInventory[player_number][gPlayerInventoryScrollRow[player_number] + row];\n"
+               "            if (present_number != PRESENT_NONE) {\n"
+               "                present_sprite = gPresentInfo[present_number].appearance;\n"
+               "                item->frames = &PresentSpriteTable[present_sprite];\n"
+               "                item->sprite_ready = 0;\n"
+               "                item->y = (row * 2 + 6) * 8 + screen_y_base;\n"
+               "                item->x = 21;\n"
+               "                item->behavior_flags &= ~ENTITY_HIDDEN;\n"
+               "                item->frame = 0;\n"
+               "            }\n"
+               "            if (!gInventoryLabelsSuppressed) {\n"
+               "                tje_hw_vdp_cmd(TjeSideWindowCmd(base_tile_row + row * 2, 5));\n"
+               "                if (present_number != PRESENT_NONE) {\n"
+               "                    if (gPresentInfo[present_number].identified) {\n"
+               "                        if (present_number == PRESENT_TOGETHERNESS && gPlayerLives[player_number ^ 1] < 0)\n"
+               "                            name = InventoryCharsUnFall;\n"
+               "                        else\n"
+               "                            name = InventoryCharsTable[present_number];\n"
+               "                        for (character = 0; character < 13; ++character)\n"
+               "                            tje_hw_vdp_data(0x85b4 + *name++);\n"
+               "                    } else {\n"
+               "                        for (character = 0; character < 5; ++character)\n"
+               "                            tje_hw_vdp_data(0x85b4 + (char)((gCachedRandomValues[\n"
+               "                                gRandomCacheIndex == 58 ? (gRandomCacheIndex = 0) : ++gRandomCacheIndex] & 3) + 27));\n"
+               "                        for (; character < 13; ++character)\n"
+               "                            tje_hw_vdp_data(0x85b4);\n"
+               "                    }\n"
+               "                } else {\n"
+               "                    item->behavior_flags |= ENTITY_HIDDEN;\n"
+               "                    TextWriteStringTiles(\"             \");\n"
+               "                }\n"
+               "            } else if (present_number == PRESENT_NONE)\n"
+               "                item->behavior_flags |= ENTITY_HIDDEN;\n"
+               "        }\n"
+               "        for (row = 3; row < 6; ++row)\n"
+               "            object[row].behavior_flags |= ENTITY_HIDDEN;\n"
+               "        return;\n"
+               "    }\n"
+               "    if (player_number == PLAYER_TOEJAM) {\n"
+               "        base_row = 5;\n"
+               "        object = gPlayer1InventoryItemEntities;")
+        if src.count(old) != 1:
+            raise RuntimeError(f"load presents pattern count {src.count(old)}")
+        src = src.replace(old, new, 1)
+
+        # Side-by-side mail order: same one-column rows, price fits beside the name.
+        old = ("    short row, base_row;\n"
+               "    char present_number, present_sprite;\n"
+               "    struct object_state *object;\n\n"
+               "    if (player_number == PLAYER_TOEJAM) {\n"
+               "        base_row = 5;\n"
+               "        object = gPlayer1InventoryItemEntities;")
+        new = ("    short row, base_row;\n"
+               "    char present_number, present_sprite;\n"
+               "    struct object_state *object;\n\n"
+               "    if (TjeSideInventoryActive()) {\n"
+               "        short column;\n"
+               "        short screen_y_base = TjeSideWindowScreenY(player_number);\n"
+               "        short base_tile_row = TjeSideWindowBaseRow(player_number) + 5;\n"
+               "        object = player_number == PLAYER_TOEJAM ? gPlayer1InventoryItemEntities : gPlayer2InventoryItemEntities;\n"
+               "        for (row = 0; row < 3; ++row) {\n"
+               "            struct object_state *item = &object[row];\n"
+               "            present_number = gPlayerMailboxItems[player_number][row];\n"
+               "            present_sprite = gPresentInfo[present_number].appearance;\n"
+               "            item->frames = &PresentSpriteTable[present_sprite];\n"
+               "            item->sprite_ready = 0;\n"
+               "            item->y = (row * 2 + 6) * 8 + screen_y_base;\n"
+               "            item->x = 21;\n"
+               "            item->behavior_flags &= ~ENTITY_HIDDEN;\n"
+               "            item->frame = 0;\n"
+               "            if (!gInventoryLabelsSuppressed) {\n"
+               "                tje_hw_vdp_cmd(TjeSideWindowCmd(base_tile_row + row * 2, 5));\n"
+               "                for (column = 0; column < 21; ++column)\n"
+               "                    tje_hw_vdp_data(0x8580);\n"
+               "                tje_hw_vdp_cmd(TjeSideWindowCmd(base_tile_row + row * 2, 5));\n"
+               "                if (gPresentInfo[present_number].identified) {\n"
+               "                    if (present_number == PRESENT_TOGETHERNESS && gPlayerLives[player_number ^ 1] < 0)\n"
+               "                        TextWriteStringTiles(\"un-fall .....\");\n"
+               "                    else\n"
+               "                        TextWriteStringTiles(InventoryNameStringTable[present_number]);\n"
+               "                } else\n"
+               "                    TextWriteStringTiles(\"????? .......\");\n"
+               "                tje_hw_vdp_cmd(TjeSideWindowCmd(base_tile_row + row * 2, 19));\n"
+               "                TextWriteDecimalTiles(gPlayerMailboxPrices[player_number][row]);\n"
+               "            }\n"
+               "        }\n"
+               "        for (row = 3; row < 6; ++row)\n"
+               "            object[row].behavior_flags |= ENTITY_HIDDEN;\n"
+               "        return;\n"
+               "    }\n"
+               "    if (player_number == PLAYER_TOEJAM) {\n"
+               "        base_row = 5;\n"
+               "        object = gPlayer1InventoryItemEntities;")
+        if old not in src:
+            raise RuntimeError("mail order pattern not found")
+        src = src.replace(old, new, 1)
+
+        # Banner side path.
+        old = ("    short row, column, base_row, character;\n"
+               "    unsigned short tile;\n\n"
+               "    base_row = player_number == PLAYER_TOEJAM ? 1 : 14;")
+        new = ("    short row, column, base_row, character;\n"
+               "    unsigned short tile;\n\n"
+               "    if (TjeSideInventoryActive()) {\n"
+               "        TjeSideDrawActionBanner(player_number, menu, already_blanked);\n"
+               "        gInventoryBannerMode[player_number] = menu;\n"
+               "        return;\n"
+               "    }\n"
+               "    base_row = player_number == PLAYER_TOEJAM ? 1 : 14;")
+        if old not in src:
+            raise RuntimeError("banner function pattern not found")
+        src = src.replace(old, new, 1)
+
         old = ("void RandomizePresents(player_number)\n"
                "int player_number;\n"
                "{\n"
@@ -325,6 +855,26 @@ def patch_common(rel: str, src: str) -> str:
                "            tile_number << 5, HUD_HEALTH_BAR_TILES * (VDP_TILE_BYTES / 2));")
         if old not in src:
             raise RuntimeError("hud raw tile DMA pattern not found")
+        src = src.replace(old, new, 1)
+        src = src.replace('#include "ui_calls.h"',
+                          '#include "ui_calls.h"\nextern int TjeSideInventoryActive();', 1)
+        old = ("    } else {\n"
+               "        sprite_number = HUD_SPRITE_EARL_LEVEL_UNITS;\n"
+               "        tens_digit = gEarlLevel / 10;\n"
+               "    }\n"
+               "    if (gPlayerLives[player_number] < 0) {")
+        new = ("    } else {\n"
+               "        sprite_number = HUD_SPRITE_EARL_LEVEL_UNITS;\n"
+               "        tens_digit = gEarlLevel / 10;\n"
+               "    }\n"
+               "    if (TjeSideInventoryActive() && gPlayerInventoryOpen[player_number]) {\n"
+               "        gHardwareSpriteTable[sprite_number].y = 1;\n"
+               "        gHardwareSpriteTable[sprite_number + 1].y = 1;\n"
+               "        return;\n"
+               "    }\n"
+               "    if (gPlayerLives[player_number] < 0) {")
+        if old not in src:
+            raise RuntimeError("hud level side pattern not found")
         src = src.replace(old, new, 1)
         # Netplay solo view uses the combined shared-screen HUD while the
         # underlying two-player simulation stays in split-screen mode.
@@ -570,6 +1120,22 @@ def patch_common(rel: str, src: str) -> str:
         if old not in src:
             raise RuntimeError("side-by-side entity visibility setup not found")
         src = src.replace(old, new, 1)
+        old = ("    if (viewport == VIEWPORT_PRIMARY) {\n"
+               "        if (gPlayerInventoryOpen[PLAYER_TOEJAM] || entity->level != gPlayer1MapLevel)\n"
+               "            return 0;")
+        new = ("    if (viewport == VIEWPORT_PRIMARY) {\n"
+               "        if ((gPlayerInventoryOpen[PLAYER_TOEJAM] && !(gSplitScreenEnabled && tje_hw_side_by_side_split())) || entity->level != gPlayer1MapLevel)\n"
+               "            return 0;")
+        if old not in src:
+            raise RuntimeError("inventory primary visibility pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("            if (gPlayer2InventoryOpen || entity->level != gPlayer2MapLevel)\n"
+               "                return 0;")
+        new = ("            if ((gPlayer2InventoryOpen && !(gSplitScreenEnabled && tje_hw_side_by_side_split())) || entity->level != gPlayer2MapLevel)\n"
+               "                return 0;")
+        if old not in src:
+            raise RuntimeError("inventory secondary visibility pattern not found")
+        src = src.replace(old, new, 1)
         # Solo netplay full-screen views show both player characters in either
         # player's viewport; normal split-screen keeps each player confined to
         # its own viewport chain.
@@ -702,6 +1268,41 @@ def patch_common(rel: str, src: str) -> str:
         new = "    short primary_sprites[VIEWPORT_SPRITE_SLOT_COUNT], secondary_sprites[VIEWPORT_SPRITE_SLOT_COUNT];"
         if old not in src:
             raise RuntimeError("viewport sprite link arrays pattern not found")
+        src = src.replace(old, new, 1)
+        old = ("    SortEntitiesForSpriteDraw();\n"
+               "    PositionEntitySprites(gEntityDrawListHead);\n"
+               "    if (gPlayerInventoryOpen[PLAYER_TOEJAM] || gPlayerInventoryOpen[PLAYER_EARL]) {\n"
+               "        PositionEntitySprites(gInventoryDrawListHead);\n"
+               "        InventorySetCameraSuspension(0);\n"
+               "    }\n")
+        new = ("    SortEntitiesForSpriteDraw();\n"
+               "    PositionEntitySprites(gEntityDrawListHead);\n"
+               "    if (gPlayerInventoryOpen[PLAYER_TOEJAM] || gPlayerInventoryOpen[PLAYER_EARL]) {\n"
+               "        if (tje_hw_side_by_side_split()) {\n"
+               "            short saved_cam1_x = gCamera1PendingX;\n"
+               "            short saved_cam1_y = gCamera1PendingY;\n"
+               "            short saved_cam2_x = gCamera2PendingX;\n"
+               "            short saved_cam2_y = gCamera2PendingY;\n"
+               "            if (gPlayerInventoryOpen[PLAYER_TOEJAM]) {\n"
+               "                gCamera1PendingX = 0;\n"
+               "                gCamera1PendingY = 0;\n"
+               "            }\n"
+               "            if (gPlayerInventoryOpen[PLAYER_EARL]) {\n"
+               "                gCamera2PendingX = 0;\n"
+               "                gCamera2PendingY = 112;\n"
+               "            }\n"
+               "            PositionEntitySprites(gInventoryDrawListHead);\n"
+               "            gCamera1PendingX = saved_cam1_x;\n"
+               "            gCamera1PendingY = saved_cam1_y;\n"
+               "            gCamera2PendingX = saved_cam2_x;\n"
+               "            gCamera2PendingY = saved_cam2_y;\n"
+               "        } else {\n"
+               "            PositionEntitySprites(gInventoryDrawListHead);\n"
+               "            InventorySetCameraSuspension(0);\n"
+               "        }\n"
+               "    }\n")
+        if old not in src:
+            raise RuntimeError("inventory sprite positioning pattern not found")
         src = src.replace(old, new, 1)
         # Netplay solo pause boxes share one entity across both viewports and
         # stay centered in each peer's local view relative to the primary camera.
